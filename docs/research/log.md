@@ -43,5 +43,6 @@ SentencePiece Unigram, real multi-stage pretokenizers, or byte fallback.
   boundary, information an application with an arbitrary prompt does not
   have.
 * Token healing (back off one token) recovers much of the loss but not all:
-  2.4 bits vs 1.3 exact on 20 English mid-token cuts. Its failures are cuts
-  where the canonical encoding merges across more than one prompt token.
+  2.4 bits vs 1.3 exact on 20 English mid-token cuts. One token of backoff
+  misses canonical encodings whose last token starts before the prompt's
+  last token does; how often that is the cause is still to be measured.
