@@ -11,3 +11,8 @@
 //! (provably small) set of valid token sequences that cover a byte prefix.
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
+
+pub mod trie;
+
+/// Identifier of a token in a tokenizer vocabulary.
+pub type TokenId = u32;
