@@ -276,6 +276,25 @@ impl Regex {
         out
     }
 
+    /// Like [`Regex::match_at`] with `eof = false`, also reporting whether a
+    /// match at `start` is certain whatever the continuation: the second
+    /// element is `true` when some match (possibly empty) is guaranteed and
+    /// it is non-empty for every continuation in which it wins.
+    pub fn stream_match(&self, text: &[char], start: usize) -> (Vec<MatchEnd>, bool) {
+        let r = self.run(&self.main, text, start, false);
+        let certain = r.definite.is_some_and(|e| e > start) && !r.possible.contains(&start);
+        let mut out: Vec<MatchEnd> = r.possible.iter().map(|&e| MatchEnd::At(e)).collect();
+        if let Some(e) = r.definite {
+            out.push(MatchEnd::At(e));
+        }
+        if r.beyond {
+            out.push(MatchEnd::Beyond);
+        }
+        out.sort();
+        out.dedup();
+        (out, certain)
+    }
+
     /// Like [`Regex::match_at`] with `eof = true`, returning the end index.
     pub fn match_full(&self, text: &[char], start: usize) -> Option<usize> {
         self.run(&self.main, text, start, true).definite
