@@ -116,23 +116,41 @@ fn regex_stream_split(re: &Regex, text: &str, range: Range<usize>) -> Vec<Prefix
     let mut out: Vec<PrefixSplit> = Vec::new();
     let to_bytes =
         |c: &[(usize, usize)]| c.iter().map(|&(s, e)| offs[s]..offs[e]).collect::<Vec<_>>();
-    // Depth-first over (scan position, start of the current gap, closed pieces).
-    let mut stack: Vec<(usize, usize, Vec<(usize, usize)>)> = vec![(0, 0, Vec::new())];
-    while let Some((pos, prev, closed)) = stack.pop() {
+    // Depth-first over (scan position, start of the current gap, closed
+    // pieces, anchor). The anchor is the start of the earliest piece whose
+    // boundary depended on the continuation: every piece before it is forced.
+    let none = usize::MAX;
+    let split = |closed: &[(usize, usize)], open: usize, anchor: usize| PrefixSplit {
+        closed: to_bytes(closed),
+        open: offs[open],
+        anchor: offs[anchor.min(open)],
+    };
+    type State = (usize, usize, Vec<(usize, usize)>, usize);
+    let mut stack: Vec<State> = vec![(0, 0, Vec::new(), none)];
+    while let Some((pos, prev, closed, anchor)) = stack.pop() {
         if pos == n {
             // The gap [prev, n) continues, or a non-empty match starts exactly
             // at n (if one can).
-            out.push(PrefixSplit::new(to_bytes(&closed), offs[prev]));
-            if prev < n && re.stream_match(&chars, n).0.contains(&MatchEnd::Beyond) {
+            let can_close = prev < n && re.stream_match(&chars, n).0.contains(&MatchEnd::Beyond);
+            let a = if can_close { anchor.min(prev) } else { anchor };
+            out.push(split(&closed, prev, a));
+            if can_close {
                 let mut c = closed.clone();
                 c.push((prev, n));
-                out.push(PrefixSplit::new(to_bytes(&c), offs[n]));
+                out.push(split(&c, n, a));
             }
             continue;
         }
         let (ends, certain) = info[pos]
             .get_or_insert_with(|| re.stream_match(&chars, pos))
             .clone();
+        let options =
+            ends.iter().filter(|e| **e != MatchEnd::At(pos)).count() + usize::from(!certain);
+        let anchor = if options > 1 {
+            anchor.min(prev)
+        } else {
+            anchor
+        };
         let mut with_gap = closed.clone();
         if prev < pos {
             with_gap.push((prev, pos));
@@ -142,21 +160,21 @@ fn regex_stream_split(re: &Regex, text: &str, range: Range<usize>) -> Vec<Prefix
                 MatchEnd::At(e) if e > pos => {
                     let mut c = with_gap.clone();
                     c.push((pos, e));
-                    stack.push((e, e, c));
+                    stack.push((e, e, c, anchor));
                 }
                 MatchEnd::At(_) => {}
-                MatchEnd::Beyond => out.push(PrefixSplit::new(to_bytes(&with_gap), offs[pos])),
+                MatchEnd::Beyond => out.push(split(&with_gap, pos, anchor)),
             }
         }
         if !certain {
-            stack.push((pos + 1, prev, closed));
+            stack.push((pos + 1, prev, closed, anchor));
         }
     }
     dedup_splits(&mut out);
     out
 }
 
-/// Removes splits with the same pieces, keeping the latest anchor.
+/// Removes splits with the same pieces, keeping the earliest anchor.
 fn dedup_splits(v: &mut Vec<PrefixSplit>) {
     let mut best: std::collections::HashMap<(Vec<Range<usize>>, usize), usize> =
         std::collections::HashMap::new();
@@ -164,7 +182,7 @@ fn dedup_splits(v: &mut Vec<PrefixSplit>) {
     for x in v.drain(..) {
         let key = (x.closed, x.open);
         match best.get_mut(&key) {
-            Some(a) => *a = (*a).max(x.anchor),
+            Some(a) => *a = (*a).min(x.anchor),
             None => {
                 order.push(key.clone());
                 best.insert(key, x.anchor);
@@ -474,7 +492,11 @@ impl PreTokenizer {
                 vec![
                     PrefixSplit::new(closed, start),
                     // The next character is the replacement character.
-                    PrefixSplit::new(ended, range.end),
+                    PrefixSplit {
+                        closed: ended,
+                        open: range.end,
+                        anchor: start,
+                    },
                 ]
             }
             PreTokenizer::Digits { individual } => {

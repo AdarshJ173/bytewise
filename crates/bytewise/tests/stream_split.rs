@@ -27,7 +27,12 @@ fn check(name: &str) {
         let t = tok.normalize(&text);
         let full = pre.split(&t);
         for p in (0..=t.len()).filter(|&p| t.is_char_boundary(p)) {
-            let hyps = pre.split_prefix(&t[..p]);
+            // A proper prefix continues; the full text may also end.
+            let hyps = if p < t.len() {
+                pre.split_prefix_continuing(&t[..p])
+            } else {
+                pre.split_prefix(&t[..p])
+            };
             let want = restrict(&full, p);
             assert!(
                 hyps.iter()
