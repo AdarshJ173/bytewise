@@ -16,7 +16,7 @@ from tokenizers import Tokenizer
 ROOT = os.path.join(os.path.dirname(__file__), "..")
 FIX = os.path.join(ROOT, "crates", "bytewise", "tests", "fixtures")
 TOK = os.environ.get("BYTEWISE_TOKCACHE", os.path.join(ROOT, "data", "tokenizers"))
-UD = sys.argv[1] if len(sys.argv) > 1 else "/home/user/tokcache/ud"
+UD = os.environ.get("BYTEWISE_UD", "/home/user/tokcache/ud")
 
 EDGE = [
     "", " ", "  ", "   x", "a  ", "\n", "\n\n ", " \n", "\r\n", "\t\tdef f(x):\n    return x+1",
@@ -40,13 +40,22 @@ def texts():
 
 
 def main():
-    ts = texts()
+    """With `--only NAME...`, writes fixtures for those tokenizers against the
+    existing text file instead of regenerating everything."""
+    only = sys.argv[sys.argv.index("--only") + 1 :] if "--only" in sys.argv else None
     os.makedirs(os.path.join(FIX, "encode"), exist_ok=True)
-    with open(os.path.join(FIX, "multilingual.jsonl"), "w", encoding="utf-8") as f:
-        for t in ts:
-            f.write(json.dumps(t, ensure_ascii=False) + "\n")
+    ml = os.path.join(FIX, "multilingual.jsonl")
+    if only:
+        ts = [json.loads(l) for l in open(ml, encoding="utf-8")]
+    else:
+        ts = texts()
+        with open(ml, "w", encoding="utf-8") as f:
+            for t in ts:
+                f.write(json.dumps(t, ensure_ascii=False) + "\n")
     for path in sorted(glob.glob(os.path.join(TOK, "*.json"))):
         name = os.path.splitext(os.path.basename(path))[0]
+        if only and name not in only:
+            continue
         tok = Tokenizer.from_file(path)
         with open(os.path.join(FIX, "encode", f"{name}.jsonl"), "w") as f:
             for t in ts:
