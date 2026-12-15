@@ -174,6 +174,19 @@ fn regex_stream_split(re: &Regex, text: &str, range: Range<usize>) -> Vec<Prefix
     out
 }
 
+/// See [`PreTokenizer::piece_can_hold`], for one Isolated regex split.
+fn regex_piece_can_hold(re: &Regex, text: &str, partial: bool) -> bool {
+    let chars: Vec<char> = text.chars().collect();
+    let n = chars.len();
+    let (ends, certain) = re.stream_match(&chars, 0);
+    // A match piece that continues, or ends exactly at the end.
+    if ends.contains(&MatchEnd::Beyond) || (!partial && n > 0 && ends.contains(&MatchEnd::At(n))) {
+        return true;
+    }
+    // A gap piece: no match may be forced to start inside it.
+    !certain && (1..n).all(|k| !re.stream_match(&chars, k).1)
+}
+
 /// Removes splits with the same pieces, keeping the earliest anchor.
 fn dedup_splits(v: &mut Vec<PrefixSplit>) {
     let mut best: std::collections::HashMap<(Vec<Range<usize>>, usize), usize> =
@@ -503,6 +516,75 @@ impl PreTokenizer {
                 let re = Regex::new(if *individual { r"\p{N}" } else { r"\p{N}+" })
                     .expect("static pattern");
                 regex_stream_split(&re, text, range)
+            }
+        }
+    }
+
+    /// Fast check: can a piece that starts at the beginning of `text` contain
+    /// all of it (and continue past it, if `partial`: the text continues
+    /// inside a character)? Equivalent to looking for a split of `text` with
+    /// the piece at 0 open, or closed exactly at the end. `None` when no fast
+    /// path applies (several splitting stages).
+    pub fn piece_can_hold(&self, text: &str, partial: bool) -> Option<bool> {
+        match self {
+            PreTokenizer::Sequence(v) => {
+                let mut splitting = v.iter().filter(|x| x.splits());
+                match (splitting.next(), splitting.next()) {
+                    (None, _) => Some(true),
+                    (Some(x), None) => x.piece_can_hold(text, partial),
+                    _ => None,
+                }
+            }
+            PreTokenizer::Split {
+                regex,
+                behavior: SplitBehavior::Isolated,
+            } => Some(regex_piece_can_hold(regex, text, partial)),
+            PreTokenizer::Split { .. } => None,
+            PreTokenizer::ByteLevel {
+                regex: Some(re), ..
+            } => Some(regex_piece_can_hold(re, text, partial)),
+            PreTokenizer::ByteLevel { regex: None, .. } => Some(true),
+            PreTokenizer::Metaspace {
+                replacement, split, ..
+            } => Some(!*split || !text.chars().skip(1).any(|c| c == *replacement)),
+            PreTokenizer::Digits { individual } => {
+                let re = Regex::new(if *individual { r"\p{N}" } else { r"\p{N}+" })
+                    .expect("static pattern");
+                Some(regex_piece_can_hold(&re, text, partial))
+            }
+        }
+    }
+
+    /// Appends a signature of `c`: characters with equal signatures are
+    /// interchangeable for splitting (see [`Regex::char_signature`]). Stages
+    /// are separated by a marker.
+    pub fn char_signature(&self, c: char, out: &mut Vec<u32>) {
+        const SEP: u32 = u32::MAX;
+        match self {
+            PreTokenizer::Sequence(v) => {
+                for x in v {
+                    x.char_signature(c, out);
+                    out.push(SEP);
+                }
+            }
+            PreTokenizer::Split { regex, .. }
+            | PreTokenizer::ByteLevel {
+                regex: Some(regex), ..
+            } => regex.char_signature(c, out),
+            PreTokenizer::ByteLevel { regex: None, .. } => {}
+            PreTokenizer::Metaspace { replacement, .. } => {
+                if c == *replacement {
+                    out.push(0);
+                }
+            }
+            PreTokenizer::Digits { .. } => {
+                if Regex::new(r"\p{N}")
+                    .expect("static pattern")
+                    .match_full(&[c], 0)
+                    .is_some()
+                {
+                    out.push(0);
+                }
             }
         }
     }
