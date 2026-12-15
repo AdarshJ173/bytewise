@@ -30,9 +30,10 @@ tokenization of the prompt's end together with the continuation.
 
 ## What is new
 
-* **Unigram models.** Prior exact methods (ByteSampler, genlm-bytes) handle
-  byte-level BPE only. bytewise also covers SentencePiece Unigram (T5, XGLM,
-  ALBERT…), using the fact that Viterbi segmentation is prefix-closed.
+* **Unigram models.** Published exact implementations target BPE models
+  (ByteSampler supports HuggingFace byte-level BPE; Phan et al. evaluate BPE
+  models). bytewise also covers SentencePiece Unigram (T5, XGLM, ALBERT…),
+  using the fact that Viterbi segmentation is prefix-closed.
 * **Real pretokenizers, streamed.** Regex splits with lookaheads, Metaspace,
   Digits and multi-stage sequences are run on prefixes as a set of
   hypotheses. Each hypothesis records which piece boundaries could still move.
