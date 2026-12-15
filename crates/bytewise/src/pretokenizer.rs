@@ -363,6 +363,9 @@ impl PreTokenizer {
 
     /// Piece boundaries over already-transformed text.
     pub fn split(&self, text: &str) -> Vec<Range<usize>> {
+        if text.is_empty() {
+            return Vec::new();
+        }
         self.split_ranges(text, vec![0..text.len()])
     }
 
