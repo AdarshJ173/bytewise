@@ -78,7 +78,7 @@ Each re-implements it ad hoc, usually approximately:
   PBP-free completion.
 * Exact covering algorithms for **byte-level BPE, SentencePiece-BPE with byte
   fallback, and Unigram**: the Unigram algorithm is new (it rests on Viterbi optimal
-  substructure; see `docs/research/unigram-covering.md`).
+  substructure; see `docs/research/covering.md`).
 * A streaming pretokenizer built on a priority (Pike) VM with explicit *ambiguity
   states*. It gives exact split hypotheses for any tokenizer regex, including
   lookahead.

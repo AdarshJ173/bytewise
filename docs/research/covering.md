@@ -1,0 +1,174 @@
+# Exact covers for every tokenizer family
+
+This note covers the theory behind `bytewise::cover`: how to compute the
+exact set of token sequences that can begin a string with a given byte
+prefix. The tokenizer can be any HuggingFace `tokenizer.json` with a BPE or
+Unigram model, a regex or Metaspace pretokenizer, normalizers, and added
+tokens.
+
+## 1. Problem
+
+A tokenizer maps text `s` to a token sequence `E(s)`. A language model `q`
+gives probabilities to token sequences. Applications want probabilities over
+*bytes*:
+
+* `P(s starts with p)` for a byte string `p` (prompt scoring, constrained
+  decoding, comparing models with different tokenizers);
+* `P(next byte = b | p)` (byte-level sampling: no "prompt boundary problem").
+
+Tokenizing the prompt `p` and conditioning on `E(p)` is wrong whenever the
+canonical encoding of the full text does not start with `E(p)`. Example: in
+GPT-2, `E("Hello wor")` ends in `" wor"`, but texts that continue
+`"Hello world"` use the single token `" world"`, which the model has learned
+never follows `" wor"`. The resulting distortion is large. Recent
+measurements (arXiv 2601.23223) find frontier models assign about 1000× less
+probability to the right continuation when a prompt ends mid-token, and up to
+25% of Chinese word boundaries do not align with token boundaries.
+
+## 2. Covers
+
+For `p` and a string `s` that starts with `p`, the *minimal covering prefix*
+of `E(s)` is its shortest prefix whose decoded bytes reach the end of `p`.
+The **cover** `C(p)` is the set of minimal covering prefixes over all such
+`s`.
+
+*Lemma 1 (partition).* `C(p)` is prefix-free, and every `s ⊒ p` has exactly
+one minimal covering prefix in `C(p)`.
+
+*Proof.* If `t ∈ C(p)` were a proper prefix of `t' ∈ C(p)`, the tokens of
+`t'` before its last one would already cover `p`, so `t'` would not be
+minimal. ∎
+
+Therefore, if `q` puts mass only on canonical encodings,
+
+```
+P(s ⊒ p) = Σ_{t ∈ C(p)} q(sequence starts with t).
+```
+
+Each term is a product of next-token probabilities along `t`. Sequences that
+share all but their last token share one model call. `bytewise` stores a
+cover as *branches* `(context, {last tokens})`.
+
+Extra elements of `C(p)` that no canonical encoding uses ("non-canonical
+leaves") add only the mass `q` wrongly puts on non-canonical sequences.
+Missing elements lose real mass. So we want an exact cover: no missing
+elements, and as few extra ones as possible.
+
+## 3. Prefix-closed segmenters
+
+A segmenter `E` is **prefix-closed** if every prefix of an encoding is the
+encoding of the text it covers: `E(s)[..k] = E(decode(E(s)[..k]))`.
+
+*Theorem 2 (open-piece cover).* Let `E` be prefix-closed, and let `u` be a
+non-empty byte string that may be continued by any `x`. The minimal covering
+prefixes of `E(u·x)` (covering `u`), over all `x`, are exactly
+
+```
+{ E(u[..i]) · [t] : 0 ≤ i < |u|, surface(t) starts with u[i..],
+                    E(u[..i] · surface(t)) = E(u[..i]) · [t] }.
+```
+
+*Proof.* (⊆) Let `[t₁…t_m]` be the minimal covering prefix of `E(u·x)`, and
+let `i` be the length of `decode(t₁…t_{m−1})`, so `i < |u|`. Prefix-closure
+gives `t₁…t_{m−1} = E(u[..i])`. Since `t_m` covers the rest of `u`,
+`surface(t_m)` starts with `u[i..]`. Prefix-closure applied to
+`[t₁…t_m]` gives the equation. (⊇) For such `(i, t)`, take
+`x = surface(t)[|u|−i..]`. Then `E(u·x) = E(u[..i])·[t]`, and the minimal
+covering prefix is all of it because `E(u[..i])` covers fewer than `|u|`
+bytes. ∎
+
+Only `i ≥ |u| − max_token_len` matter, so there are at most `max_token_len`
+bases. Each base needs one trie walk over the tokens that extend `u[i..]`.
+
+### 3.1 Which models are prefix-closed
+
+* **BPE (merges only).** Every prefix of a BPE encoding is the encoding of
+  its text. Merges that cross the cut are never applied, because the merged
+  token would span the cut. A known result (Berglund et al.; Vieira et al.,
+  2506.07956) is that canonicality is *local*: a token sequence is canonical
+  iff every token is, and every adjacent pair is. This turns the check in
+  Theorem 2 into `E(surface(last(base)) · surface(t)) = [last(base), t]`, a
+  re-encoding of two tokens. We verify this against full re-encoding on all
+  test tokenizers. **Exception:** SentencePiece byte-fallback tokens depend on
+  the whole character, so pairs involving them use the full check.
+* **BPE with `ignore_merges`** (Llama 3) is *not* prefix-closed: a piece
+  that is itself a vocabulary entry becomes one token, whatever the merges
+  would do. We apply Theorem 2 to the merges-only encoder and add every
+  vocabulary token that extends the whole open piece. This is a superset of
+  the true cover. The extra leaves are sequences whose text happens to be a
+  vocabulary entry under merges. The brute-force oracle finds none in
+  practice.
+* **Unigram (Viterbi).** `best[e]`, the best segmentation of `s[..e]`,
+  depends only on `s[..e]`, and backtracking from `e` yields it (optimal
+  substructure). With HF's deterministic tie-breaking (strictly better
+  replaces; earlier start, then shorter piece wins ties) the backtrack is a
+  function of `s[..e]`, so Unigram is prefix-closed. This is the first exact
+  covering method for Unigram tokenizers: ByteSampler (2506.14123) handles
+  byte-level BPE only.
+
+  *Fast check.* The lattice of `u` gives `best[k]` for every `k ≤ i`.
+  Checking `E(u[..i]·w) = E(u[..i])·[t]` only needs the lattice positions in
+  `(i, i+|w|]`. These come from starts `k ∈ [i − max_piece_len, i + |w|)`,
+  replayed in the original order to keep the tie-breaking. The cost is
+  `O(|w| · max_piece_len)` per candidate instead of a full Viterbi pass.
+
+## 4. Pretokenization
+
+Pieces are encoded independently, so `E(s) = E(w₁)…E(w_k)` for the pieces
+`w_j` of `s`. Within a prefix `p`, the split may depend on the continuation:
+
+* greedy matches can grow (`\p{L}+`);
+* lookaheads look past the end (`\s+(?!\S)` in GPT-2/Llama 3/Qwen patterns);
+* Metaspace starts a new piece at the next `▁`.
+
+We enumerate **prefix splits**: `(closed pieces, open start)` pairs that some
+continuation can produce. For regex splits we run a Pike VM with
+leftmost-first (Oniguruma) priorities over the known chars. Assertions that
+need unseen text evaluate to *unknown*. A match at a position is *certain*
+when an unconditional match exists. Otherwise the search may also skip that
+position, which creates a gap piece. The enumeration branches only near the
+end of the prefix. On real text there are about 2 splits on average and at
+most 4 (`tests/stream_split.rs`, 80k prefixes per tokenizer).
+
+The cover is the union over splits of
+`E(closed pieces) · open-piece cover`, with two refinements.
+
+1. **Piece containment.** A leaf `E(u[..i])·[t]` is only realizable if the
+   pretokenizer can keep `u[..i]·surface(t)` inside one piece. Otherwise a
+   token such as `"a "` would be proposed after the GPT-2 piece `" a"`. We
+   check this by re-splitting a short string from the split's **anchor**: a
+   position at or before the open piece from which re-splitting reproduces
+   all later pieces. For single-stage pretokenizers every piece start is an
+   anchor, because regexes here have no lookbehind. For sequences, the first
+   stage's open piece is one. With this check, the oracle finds no extra
+   leaves.
+2. **The empty continuation.** `s = p` is a valid string, so splits of `p`
+   as complete text are included too, except when `p` ends inside a UTF-8
+   character, which must continue.
+
+## 5. Bytes inside characters
+
+`p` may end inside a multi-byte character. The pretokenizer runs on the
+complete characters only (the partial one must continue the open piece), and
+the open piece `u` keeps the partial bytes. Byte-level BPE works on bytes
+anyway. For SentencePiece models, an incomplete trailing character becomes
+byte-fallback tokens, which matches what happens to an *unknown* complete
+character. A leaf that ends in the middle of byte-fallback tokens is valid
+exactly when some completion of the character is not in the vocabulary.
+Over the full Unicode alphabet this is almost always true. The oracle
+therefore checks exactness only for prefixes that end on character
+boundaries, and checks soundness everywhere.
+
+## 6. Verification
+
+* `tests/cover_oracle.rs`: brute force over every string of up to 7 chars
+  from 4–5 letter alphabets, on nine synthetic tokenizers (byte-level BPE
+  with and without a regex split and with `ignore_merges`; SentencePiece BPE
+  with byte fallback; Unigram with and without Metaspace split). The cover
+  must contain every true leaf (about 600k prefixes). Every extra leaf must
+  have a witness string longer than the enumeration bound. Fast paths must
+  equal full re-encoding.
+* `tests/cover_soundness.rs`: on six real tokenizers (GPT-2, Llama 2,
+  Llama 3, Qwen 3, two Unigram models) and 1,193 multilingual texts from 29
+  languages, the true encoding's minimal covering prefix is always in the
+  cover, and fast paths agree with re-encoding.
