@@ -15,9 +15,14 @@ pub fn tokcache() -> PathBuf {
 }
 
 /// Loads a cached tokenizer, or `None` (with a note) when it is missing.
+/// With `BYTEWISE_REQUIRE_TOKENIZERS` set, a missing file is a failure, so CI
+/// cannot pass by skipping every real-tokenizer test.
 pub fn load(name: &str) -> Option<Tokenizer> {
     let path = tokcache().join(format!("{name}.json"));
     if !path.exists() {
+        if std::env::var_os("BYTEWISE_REQUIRE_TOKENIZERS").is_some() {
+            panic!("{name}: {} not found", path.display());
+        }
         eprintln!(
             "skipping {name}: {} not found (run tools/fetch_tokenizers.py)",
             path.display()
@@ -44,3 +49,6 @@ pub const REAL: &[&str] = &[
     "unigram_t5fixture",
     "unigram_spiece30k",
 ];
+
+/// Further real tokenizers, fetched from the HuggingFace Hub.
+pub const HUB: &[&str] = &["xglm", "qwen25", "bloom", "smollm2"];
