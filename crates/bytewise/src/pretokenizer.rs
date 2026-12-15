@@ -212,6 +212,16 @@ fn dedup_splits(v: &mut Vec<PrefixSplit>) {
     }
 }
 
+/// Whether `re` matches a non-empty prefix of every one-character string,
+/// checked on characters from every general category we could name. Used to
+/// accept inverted `Removed` splits, which drop text only between matches.
+fn matches_every_char(re: &Regex) -> bool {
+    let probes = (0u32..0x250)
+        .filter_map(char::from_u32)
+        .chain("ßжЖ中あア한ि्ँ٣²½€—“”«»‐…\u{3000}\u{200B}\u{FEFF}\u{0301}\u{2028}🤗🎉𝔸ﬁＡ１।۔،".chars());
+    probes.into_iter().all(|c| re.match_full(&[c], 0).is_some_and(|e| e > 0))
+}
+
 /// Splits `text` (as chars, with byte offsets) by `re` according to `behavior`.
 fn regex_split(
     re: &Regex,
@@ -635,9 +645,6 @@ impl PreTokenizer {
                 PreTokenizer::Sequence(out)
             }
             "Split" => {
-                if v["invert"].as_bool().unwrap_or(false) {
-                    return Err("inverted Split is not supported".into());
-                }
                 let pat = if let Some(r) = v["pattern"]["Regex"].as_str() {
                     r.to_string()
                 } else if let Some(s) = v["pattern"]["String"].as_str() {
@@ -645,7 +652,7 @@ impl PreTokenizer {
                 } else {
                     return Err("Split without pattern".into());
                 };
-                let behavior = match v["behavior"].as_str().unwrap_or("Isolated") {
+                let mut behavior = match v["behavior"].as_str().unwrap_or("Isolated") {
                     "Isolated" => SplitBehavior::Isolated,
                     "Removed" => SplitBehavior::Removed,
                     "MergedWithPrevious" => SplitBehavior::MergedWithPrevious,
@@ -653,8 +660,37 @@ impl PreTokenizer {
                     "Contiguous" => SplitBehavior::Contiguous,
                     b => return Err(format!("unknown split behavior {b}")),
                 };
+                let regex = Regex::new(&pat).map_err(|e| e.0)?;
+                if v["invert"].as_bool().unwrap_or(false) {
+                    // Inverting swaps the roles of matches and gaps. Isolated
+                    // keeps both as pieces either way. Removed then drops the
+                    // gaps, which never exist when every character starts a
+                    // match (true of the tiktoken-style patterns of OLMo 2
+                    // and StableLM 2): then it is Isolated too.
+                    behavior = match behavior {
+                        SplitBehavior::Isolated => SplitBehavior::Isolated,
+                        SplitBehavior::Removed if matches_every_char(&regex) => {
+                            SplitBehavior::Isolated
+                        }
+                        _ => return Err("inverted Split that can drop or merge text is not supported".into()),
+                    };
+                }
+                PreTokenizer::Split { regex, behavior }
+            }
+            "Punctuation" => {
+                // HF: ASCII punctuation or Unicode general category P*.
+                let class = r"[\p{P}\x21-\x2F\x3A-\x40\x5B-\x60\x7B-\x7E]";
+                let (pat, behavior) = match v["behavior"].as_str().unwrap_or("Isolated") {
+                    // Runs of punctuation are one piece.
+                    "Contiguous" => (format!("{class}+"), SplitBehavior::Isolated),
+                    "Isolated" => (class.to_string(), SplitBehavior::Isolated),
+                    "Removed" => (class.to_string(), SplitBehavior::Removed),
+                    "MergedWithPrevious" => (class.to_string(), SplitBehavior::MergedWithPrevious),
+                    "MergedWithNext" => (class.to_string(), SplitBehavior::MergedWithNext),
+                    b => return Err(format!("unknown split behavior {b}")),
+                };
                 PreTokenizer::Split {
-                    regex: Regex::new(&pat).map_err(|e| e.0)?,
+                    regex: Regex::new(&pat).expect("static pattern"),
                     behavior,
                 }
             }
