@@ -116,6 +116,12 @@ def main() -> None:
             prefix = nb[:cut]
             true_b = nb[cut]
             pids = [args.bos] + tok.encode_normalized(prefix.decode())
+            # Prompt tokens that are not a prefix of the text's own encoding:
+            # one-token healing can only repair a divergence of at most 1.
+            common = 0
+            while common < min(len(pids) - 1, len(ids)) and pids[1 + common] == ids[common]:
+                common += 1
+            diverge = len(pids) - 1 - common
             naive = naive_next_byte(model, pids, fb, n_vocab)
             healed = healed_next_byte(model, pids[:-1], pids[-1], surfaces, fb, n_vocab)
             exact = np.exp(blm.next_byte_logprobs(prefix)[:256])
@@ -124,6 +130,7 @@ def main() -> None:
                     "lang": args.lang,
                     "cut": cut,
                     "at_token_boundary": cut in bounds,
+                    "diverge": diverge,
                     "byte": true_b,
                     "naive_p": float(naive[true_b]),
                     "healed_p": float(healed[true_b]),
