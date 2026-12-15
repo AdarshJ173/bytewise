@@ -13,6 +13,7 @@
 //! becomes that single token without running merges.
 
 use crate::TokenId;
+use rustc_hash::FxHashMap;
 use std::collections::HashMap;
 
 /// A BPE model.
@@ -21,7 +22,7 @@ pub struct Bpe {
     /// Token string -> id.
     vocab: HashMap<String, TokenId>,
     /// (left, right) -> (rank, merged).
-    merges: HashMap<(TokenId, TokenId), (u32, TokenId)>,
+    merges: FxHashMap<(TokenId, TokenId), (u32, TokenId)>,
     byte_level: bool,
     /// For byte-level models: id of each byte's base token.
     byte_ids: Vec<Option<TokenId>>,
@@ -67,7 +68,7 @@ impl Bpe {
         merges: &[(String, String)],
         opts: BpeOptions,
     ) -> Result<Self, BpeError> {
-        let mut m = HashMap::with_capacity(merges.len());
+        let mut m = FxHashMap::with_capacity_and_hasher(merges.len(), Default::default());
         for (rank, (a, b)) in merges.iter().enumerate() {
             let ia = *vocab
                 .get(a)
