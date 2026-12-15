@@ -73,7 +73,7 @@ fn check(name: &str) {
 
 #[test]
 fn real_pretokenizers() {
-    for name in common::REAL {
+    for name in common::REAL.iter().chain(common::HUB) {
         check(name);
     }
 }
