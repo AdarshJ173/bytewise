@@ -51,8 +51,9 @@ impl Vocab {
                     Vec::new()
                 } else {
                     match kind {
-                        SurfaceKind::ByteLevel => crate::bytelevel::decode_str(s)
-                            .unwrap_or_else(|| s.as_bytes().to_vec()),
+                        SurfaceKind::ByteLevel => {
+                            crate::bytelevel::decode_str(s).unwrap_or_else(|| s.as_bytes().to_vec())
+                        }
                         SurfaceKind::Utf8 => match parse_byte_piece(s) {
                             Some(b) => vec![b],
                             None => s.as_bytes().to_vec(),
@@ -69,7 +70,13 @@ impl Vocab {
                 .map(|(i, s)| (s.as_slice(), i as TokenId)),
         );
         let max_surface_len = surfaces.iter().map(Vec::len).max().unwrap_or(0);
-        Self { strings, surfaces, special, trie, max_surface_len }
+        Self {
+            strings,
+            surfaces,
+            special,
+            trie,
+            max_surface_len,
+        }
     }
 
     /// Number of token ids.
@@ -118,7 +125,10 @@ impl Vocab {
 
     /// Looks up a token id by its stored string (linear scan; for tests and setup).
     pub fn id_of(&self, s: &str) -> Option<TokenId> {
-        self.strings.iter().position(|x| x == s).map(|i| i as TokenId)
+        self.strings
+            .iter()
+            .position(|x| x == s)
+            .map(|i| i as TokenId)
     }
 }
 

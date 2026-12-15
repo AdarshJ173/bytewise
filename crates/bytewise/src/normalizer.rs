@@ -123,7 +123,10 @@ impl Normalizer {
         let n = match ty {
             "Sequence" => {
                 let mut out = Vec::new();
-                for x in v["normalizers"].as_array().ok_or("Sequence without normalizers")? {
+                for x in v["normalizers"]
+                    .as_array()
+                    .ok_or("Sequence without normalizers")?
+                {
                     if let Some(n) = Self::from_json(x)? {
                         out.push(n);
                     }
@@ -134,9 +137,15 @@ impl Normalizer {
             "Replace" => {
                 let content = v["content"].as_str().unwrap_or("").to_string();
                 if let Some(p) = v["pattern"]["String"].as_str() {
-                    Normalizer::Replace { pattern: p.to_string(), content }
+                    Normalizer::Replace {
+                        pattern: p.to_string(),
+                        content,
+                    }
                 } else if let Some(r) = v["pattern"]["Regex"].as_str() {
-                    Normalizer::ReplaceRegex { regex: Regex::new(r).map_err(|e| e.0)?, content }
+                    Normalizer::ReplaceRegex {
+                        regex: Regex::new(r).map_err(|e| e.0)?,
+                        content,
+                    }
                 } else {
                     return Err("Replace without pattern".into());
                 }
@@ -172,7 +181,10 @@ mod tests {
     fn llama2_style_sequence() {
         let n = Normalizer::Sequence(vec![
             Normalizer::Prepend("▁".into()),
-            Normalizer::Replace { pattern: " ".into(), content: "▁".into() },
+            Normalizer::Replace {
+                pattern: " ".into(),
+                content: "▁".into(),
+            },
         ]);
         assert_eq!(n.apply("Hello world"), "▁Hello▁world");
         assert_eq!(n.apply(""), "");
@@ -197,7 +209,10 @@ mod tests {
 
     #[test]
     fn regex_replace() {
-        let n = Normalizer::ReplaceRegex { regex: Regex::new(" {2,}").unwrap(), content: "▁".into() };
+        let n = Normalizer::ReplaceRegex {
+            regex: Regex::new(" {2,}").unwrap(),
+            content: "▁".into(),
+        };
         assert_eq!(n.apply("a  b c   d"), "a▁b c▁d");
     }
 }

@@ -69,8 +69,12 @@ impl Bpe {
     ) -> Result<Self, BpeError> {
         let mut m = HashMap::with_capacity(merges.len());
         for (rank, (a, b)) in merges.iter().enumerate() {
-            let ia = *vocab.get(a).ok_or_else(|| BpeError(format!("merge token {a:?} not in vocab")))?;
-            let ib = *vocab.get(b).ok_or_else(|| BpeError(format!("merge token {b:?} not in vocab")))?;
+            let ia = *vocab
+                .get(a)
+                .ok_or_else(|| BpeError(format!("merge token {a:?} not in vocab")))?;
+            let ib = *vocab
+                .get(b)
+                .ok_or_else(|| BpeError(format!("merge token {b:?} not in vocab")))?;
             let ab = format!("{a}{b}");
             let iab = *vocab
                 .get(&ab)
@@ -83,10 +87,13 @@ impl Bpe {
             .map(|b| vocab.get(&table[b].to_string()).copied())
             .collect::<Vec<_>>();
         if opts.byte_level && byte_ids.iter().any(Option::is_none) {
-            return Err(BpeError("byte-level vocabulary is missing base byte tokens".into()));
+            return Err(BpeError(
+                "byte-level vocabulary is missing base byte tokens".into(),
+            ));
         }
-        let fallback_ids =
-            (0..256).map(|b| vocab.get(&format!("<0x{b:02X}>")).copied()).collect::<Vec<_>>();
+        let fallback_ids = (0..256)
+            .map(|b| vocab.get(&format!("<0x{b:02X}>")).copied())
+            .collect::<Vec<_>>();
         let unk = match &opts.unk_token {
             Some(u) => vocab.get(u).copied(),
             None => None,
@@ -123,7 +130,11 @@ impl Bpe {
     pub fn initial_symbols(&self, piece: &[u8]) -> Vec<TokenId> {
         let mut out = Vec::with_capacity(piece.len());
         if self.byte_level {
-            out.extend(piece.iter().map(|&b| self.byte_ids[b as usize].expect("checked")));
+            out.extend(
+                piece
+                    .iter()
+                    .map(|&b| self.byte_ids[b as usize].expect("checked")),
+            );
             return out;
         }
         let mut buf = [0u8; 4];
@@ -159,8 +170,16 @@ impl Bpe {
 
     /// Emits byte-fallback tokens for `bytes`, or the unknown token.
     fn push_unknown(&self, bytes: &[u8], out: &mut Vec<TokenId>, last_unk: &mut bool) {
-        if self.byte_fallback && bytes.iter().all(|&b| self.fallback_ids[b as usize].is_some()) {
-            out.extend(bytes.iter().map(|&b| self.fallback_ids[b as usize].unwrap()));
+        if self.byte_fallback
+            && bytes
+                .iter()
+                .all(|&b| self.fallback_ids[b as usize].is_some())
+        {
+            out.extend(
+                bytes
+                    .iter()
+                    .map(|&b| self.fallback_ids[b as usize].unwrap()),
+            );
             *last_unk = false;
         } else if let Some(u) = self.unk {
             if !(self.fuse_unk && *last_unk) {
@@ -230,8 +249,11 @@ mod tests {
 
     fn toy() -> Bpe {
         let toks = ["a", "b", "c", "ab", "bc", "abc", "aa"];
-        let vocab: HashMap<String, TokenId> =
-            toks.iter().enumerate().map(|(i, t)| (t.to_string(), i as TokenId)).collect();
+        let vocab: HashMap<String, TokenId> = toks
+            .iter()
+            .enumerate()
+            .map(|(i, t)| (t.to_string(), i as TokenId))
+            .collect();
         let merges: Vec<(String, String)> = [("a", "b"), ("b", "c"), ("ab", "c"), ("a", "a")]
             .iter()
             .map(|(a, b)| (a.to_string(), b.to_string()))

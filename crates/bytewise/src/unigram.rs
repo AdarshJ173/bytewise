@@ -56,7 +56,10 @@ impl Unigram {
         let fallback_ids = (0..256)
             .map(|b| {
                 let name = format!("<0x{b:02X}>");
-                vocab.iter().position(|(p, _)| *p == name).map(|i| i as TokenId)
+                vocab
+                    .iter()
+                    .position(|(p, _)| *p == name)
+                    .map(|i| i as TokenId)
             })
             .collect();
         let (pieces, scores): (Vec<_>, Vec<_>) = vocab.into_iter().unzip();
@@ -108,7 +111,11 @@ impl Unigram {
     fn lattice(&self, s: &[u8]) -> Vec<Option<Best>> {
         let n = s.len();
         let mut best: Vec<Option<Best>> = vec![None; n + 1];
-        best[0] = Some(Best { score: 0.0, start: None, id: 0 });
+        best[0] = Some(Best {
+            score: 0.0,
+            start: None,
+            id: 0,
+        });
         let mut pos = 0;
         while pos < n {
             let mblen = Self::char_len(s, pos);
@@ -119,7 +126,11 @@ impl Unigram {
                     let cand = here.score + self.scores[id as usize];
                     let slot = &mut best[end];
                     if slot.map_or(true, |b| cand > b.score) {
-                        *slot = Some(Best { score: cand, start: Some(pos), id });
+                        *slot = Some(Best {
+                            score: cand,
+                            start: Some(pos),
+                            id,
+                        });
                     }
                     if len == mblen {
                         has_single = true;
@@ -131,7 +142,11 @@ impl Unigram {
                         let cand = here.score + self.unk_score;
                         let slot = &mut best[end];
                         if slot.map_or(true, |b| cand > b.score) {
-                            *slot = Some(Best { score: cand, start: Some(pos), id: unk });
+                            *slot = Some(Best {
+                                score: cand,
+                                start: Some(pos),
+                                id: unk,
+                            });
                         }
                     }
                 }
@@ -150,7 +165,9 @@ impl Unigram {
         let mut spans: Vec<(usize, usize, TokenId)> = Vec::new();
         let mut end = s.len();
         while end > 0 {
-            let Some(b) = best[end] else { return Vec::new() };
+            let Some(b) = best[end] else {
+                return Vec::new();
+            };
             let start = b.start.expect("non-initial position has a start");
             spans.push((start, end, b.id));
             end = start;
@@ -161,9 +178,15 @@ impl Unigram {
         for (a, b, id) in spans {
             if Some(id) == self.unk_id {
                 if self.byte_fallback
-                    && s[a..b].iter().all(|&x| self.fallback_ids[x as usize].is_some())
+                    && s[a..b]
+                        .iter()
+                        .all(|&x| self.fallback_ids[x as usize].is_some())
                 {
-                    out.extend(s[a..b].iter().map(|&x| self.fallback_ids[x as usize].unwrap()));
+                    out.extend(
+                        s[a..b]
+                            .iter()
+                            .map(|&x| self.fallback_ids[x as usize].unwrap()),
+                    );
                     last_unk = false;
                     continue;
                 }
@@ -223,7 +246,9 @@ mod tests {
         let alphabet = [b'a', b'b', b'c'];
         let mut state = 12345u64;
         for _ in 0..2000 {
-            state = state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            state = state
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
             let len = 1 + (state >> 33) as usize % 9;
             let s: Vec<u8> = (0..len)
                 .map(|i| alphabet[((state >> (i * 3 + 7)) % 3) as usize])

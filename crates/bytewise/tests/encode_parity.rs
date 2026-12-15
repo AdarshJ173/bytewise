@@ -9,12 +9,14 @@ mod common;
 use std::path::PathBuf;
 
 fn check(name: &str) {
-    let Some(tok) = common::load(name) else { return };
-    let expected_src =
-        std::fs::read_to_string(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(format!(
-            "tests/fixtures/encode/{name}.jsonl"
-        )))
-        .unwrap();
+    let Some(tok) = common::load(name) else {
+        return;
+    };
+    let expected_src = std::fs::read_to_string(
+        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join(format!("tests/fixtures/encode/{name}.jsonl")),
+    )
+    .unwrap();
     let texts = common::texts();
     let mut failures = Vec::new();
     for (text, line) in texts.iter().zip(expected_src.lines()) {
@@ -28,13 +30,22 @@ fn check(name: &str) {
         let ids = tok.encode(text);
         if !ids.iter().any(|&i| tok.vocab().is_special(i)) {
             let norm = tok.normalize(text);
-            assert_eq!(tok.vocab().decode(&ids), norm.as_bytes(), "{name}: {text:?}");
+            assert_eq!(
+                tok.vocab().decode(&ids),
+                norm.as_bytes(),
+                "{name}: {text:?}"
+            );
         }
     }
     for (t, e, g) in failures.iter().take(5) {
         eprintln!("{name}: {t:?}\n  expected {e:?}\n  got      {g:?}");
     }
-    assert!(failures.is_empty(), "{name}: {}/{} mismatches", failures.len(), texts.len());
+    assert!(
+        failures.is_empty(),
+        "{name}: {}/{} mismatches",
+        failures.len(),
+        texts.len()
+    );
 }
 
 #[test]

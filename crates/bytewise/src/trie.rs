@@ -38,7 +38,9 @@ impl Default for ByteTrie {
 impl ByteTrie {
     /// Creates an empty trie.
     pub fn new() -> Self {
-        Self { nodes: vec![Node::default()] }
+        Self {
+            nodes: vec![Node::default()],
+        }
     }
 
     /// Builds a trie from `(bytes, id)` pairs. Empty byte strings are ignored.
@@ -53,7 +55,9 @@ impl ByteTrie {
 
     fn child(&self, node: u32, byte: u8) -> Option<u32> {
         let ch = &self.nodes[node as usize].children;
-        ch.binary_search_by_key(&byte, |&(b, _)| b).ok().map(|i| ch[i].1)
+        ch.binary_search_by_key(&byte, |&(b, _)| b)
+            .ok()
+            .map(|i| ch[i].1)
     }
 
     /// Inserts a token. Call [`ByteTrie::finalize`] after the last insertion.

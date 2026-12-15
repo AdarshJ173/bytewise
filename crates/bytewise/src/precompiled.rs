@@ -47,7 +47,10 @@ impl Precompiled {
             .chunks_exact(4)
             .map(|c| u32::from_le_bytes([c[0], c[1], c[2], c[3]]))
             .collect();
-        Ok(Self { array, normalized: b[4 + trie_size..].to_vec() })
+        Ok(Self {
+            array,
+            normalized: b[4 + trie_size..].to_vec(),
+        })
     }
 
     /// Decodes the base64 string stored in `tokenizer.json`.
@@ -73,7 +76,9 @@ impl Precompiled {
                 break;
             }
             node_pos ^= c as u32;
-            let Some(&unit) = self.array.get(node_pos as usize) else { return out };
+            let Some(&unit) = self.array.get(node_pos as usize) else {
+                return out;
+            };
             if label(unit) != c as u32 {
                 return out;
             }

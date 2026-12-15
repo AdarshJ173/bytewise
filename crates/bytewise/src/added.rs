@@ -54,7 +54,10 @@ impl AddedVocab {
     /// Builds a matcher from tokens.
     pub fn new(tokens: Vec<AddedToken>) -> Self {
         let trie = ByteTrie::from_tokens(
-            tokens.iter().enumerate().map(|(i, t)| (t.content.as_bytes(), i as TokenId)),
+            tokens
+                .iter()
+                .enumerate()
+                .map(|(i, t)| (t.content.as_bytes(), i as TokenId)),
         );
         Self { tokens, trie }
     }
@@ -98,7 +101,11 @@ impl AddedVocab {
     /// Splits `s` into text segments and added tokens.
     pub fn split(&self, s: &str) -> Vec<Segment> {
         if self.tokens.is_empty() {
-            return if s.is_empty() { vec![] } else { vec![Segment::Text(0..s.len())] };
+            return if s.is_empty() {
+                vec![]
+            } else {
+                vec![Segment::Text(0..s.len())]
+            };
         }
         // Leftmost-longest non-overlapping matches.
         let mut matches: Vec<(usize, usize, usize)> = Vec::new();
@@ -199,11 +206,18 @@ mod tests {
         let v = AddedVocab::new(vec![t]);
         assert_eq!(
             v.split("a  <m>  b"),
-            vec![Segment::Text(0..1), Segment::Added(1, 1..8), Segment::Text(8..9)]
+            vec![
+                Segment::Text(0..1),
+                Segment::Added(1, 1..8),
+                Segment::Text(8..9)
+            ]
         );
         let mut w = tok(2, "ab");
         w.single_word = true;
         let v = AddedVocab::new(vec![w]);
-        assert_eq!(v.split("ab cab"), vec![Segment::Added(2, 0..2), Segment::Text(2..6)]);
+        assert_eq!(
+            v.split("ab cab"),
+            vec![Segment::Added(2, 0..2), Segment::Text(2..6)]
+        );
     }
 }

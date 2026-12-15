@@ -16,7 +16,10 @@ pub fn tokcache() -> PathBuf {
 pub fn load(name: &str) -> Option<Tokenizer> {
     let path = tokcache().join(format!("{name}.json"));
     if !path.exists() {
-        eprintln!("skipping {name}: {} not found (run tools/fetch_tokenizers.py)", path.display());
+        eprintln!(
+            "skipping {name}: {} not found (run tools/fetch_tokenizers.py)",
+            path.display()
+        );
         return None;
     }
     Some(Tokenizer::from_file(&path).unwrap())
@@ -31,5 +34,11 @@ pub fn texts() -> Vec<String> {
 }
 
 /// Names of all real tokenizers used in tests.
-pub const REAL: &[&str] =
-    &["gpt2", "llama2", "llama3", "qwen3", "unigram_t5fixture", "unigram_spiece30k"];
+pub const REAL: &[&str] = &[
+    "gpt2",
+    "llama2",
+    "llama3",
+    "qwen3",
+    "unigram_t5fixture",
+    "unigram_spiece30k",
+];

@@ -32,7 +32,10 @@ fn load() -> Vec<Case> {
 }
 
 fn compiled(cache: &mut HashMap<String, Regex>, p: &str) -> Regex {
-    cache.entry(p.to_string()).or_insert_with(|| Regex::new(p).unwrap()).clone()
+    cache
+        .entry(p.to_string())
+        .or_insert_with(|| Regex::new(p).unwrap())
+        .clone()
 }
 
 #[test]
@@ -78,7 +81,11 @@ fn streaming_outcomes_contain_the_truth() {
             if matched {
                 for m in start + 1..=t.len() {
                     let possible = re.match_at(&t[..m], start, false);
-                    let truth = if end <= m { MatchEnd::At(end) } else { MatchEnd::Beyond };
+                    let truth = if end <= m {
+                        MatchEnd::At(end)
+                    } else {
+                        MatchEnd::Beyond
+                    };
                     assert!(
                         possible.contains(&truth),
                         "pattern {:?} text {:?} prefix {:?}: {truth:?} not in {possible:?}",

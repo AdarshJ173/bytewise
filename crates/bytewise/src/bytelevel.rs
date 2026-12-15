@@ -92,6 +92,9 @@ mod tests {
     #[test]
     fn roundtrip_utf8() {
         let s = "héllo 日本 🤗\n";
-        assert_eq!(decode_str(&encode_bytes(s.as_bytes())).unwrap(), s.as_bytes());
+        assert_eq!(
+            decode_str(&encode_bytes(s.as_bytes())).unwrap(),
+            s.as_bytes()
+        );
     }
 }
