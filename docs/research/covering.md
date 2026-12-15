@@ -159,6 +159,27 @@ Over the full Unicode alphabet this is almost always true. The oracle
 therefore checks exactness only for prefixes that end on character
 boundaries, and checks soundness everywhere.
 
+## 5b. Bytes no token can produce
+
+Some byte-level vocabularies (BLOOM, SmolLM2) have no base token for a few
+bytes that never occur in training data: the invalid UTF-8 lead bytes `0xC0`,
+`0xC1`, `0xF5..=0xFF` and some control bytes. The reference tokenizer drops
+such a byte (or maps it to `<unk>`), so `decode(encode(s)) ≠ s` for strings
+that contain it, and no token sequence decodes to them. Their probability is
+zero: a prefix containing such a byte has an empty cover, and no next-byte
+cover offers one.
+
+## 5c. All one-byte extensions at once
+
+The next-byte distribution needs `P(p·b)` for every byte `b`. Instead of 256
+covers, we compute one *joint* cover: the sequences whose text reaches past
+`p`, i.e. the union of the covers of all `p·b`. It is the open-piece cover
+with the boundary case `i = |u|` included (a token may start exactly at the
+end of `p`), and without the string equal to `p`. Grouping its leaves by the
+byte at offset `|p|` gives every `cover(p·b)`; the prefix-free property holds
+within each group. Sequences whose next byte would make the text invalid
+UTF-8 are dropped.
+
 ## 6. Verification
 
 * `tests/cover_oracle.rs`: brute force over every string of up to 7 chars
@@ -168,7 +189,12 @@ boundaries, and checks soundness everywhere.
   must contain every true leaf (about 600k prefixes). Every extra leaf must
   have a witness string longer than the enumeration bound. Fast paths must
   equal full re-encoding.
-* `tests/cover_soundness.rs`: on six real tokenizers (GPT-2, Llama 2,
-  Llama 3, Qwen 3, two Unigram models) and 1,193 multilingual texts from 29
-  languages, the true encoding's minimal covering prefix is always in the
-  cover, and fast paths agree with re-encoding.
+* `tests/cover_soundness.rs`: on ten real tokenizers (GPT-2, Llama 2,
+  Llama 3, Qwen 2.5, Qwen 3, BLOOM, SmolLM2, XGLM and two Unigram fixtures)
+  and 1,193 multilingual texts from 29 languages, the true encoding's
+  minimal covering prefix is always in the cover, and fast paths agree with
+  re-encoding.
+* `tests/byte_lm.rs`: with a model that only produces canonical sequences,
+  next-byte distributions sum to 1 (error about 2e-8), the chain rule holds,
+  the joint next-byte cover equals the 256 single covers, and healing
+  samples the exact posterior.
