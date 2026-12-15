@@ -14,7 +14,7 @@
 //! Hence every prefix of a Viterbi segmentation is the Viterbi segmentation of
 //! its own text: valid Unigram token sequences are *prefix-closed*. This
 //! property is what makes exact covering possible (see
-//! `docs/research/unigram-covering.md`).
+//! `docs/research/covering.md`).
 
 use crate::trie::ByteTrie;
 use crate::TokenId;
@@ -33,6 +33,13 @@ pub struct Unigram {
     byte_fallback: bool,
     fallback_ids: Vec<Option<TokenId>>,
     fuse_unk: bool,
+    max_piece_len: usize,
+}
+
+/// A precomputed Viterbi lattice (see [`Unigram::lattice_of`]).
+#[derive(Clone, Debug)]
+pub struct Lattice {
+    best: Vec<Option<Best>>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -62,6 +69,13 @@ impl Unigram {
                     .map(|i| i as TokenId)
             })
             .collect();
+        let max_piece_len = vocab
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| Some(*i as TokenId) != unk_id)
+            .map(|(_, (p, _))| p.len())
+            .max()
+            .unwrap_or(0);
         let (pieces, scores): (Vec<_>, Vec<_>) = vocab.into_iter().unzip();
         Self {
             pieces,
@@ -72,6 +86,7 @@ impl Unigram {
             byte_fallback,
             fallback_ids,
             fuse_unk: true,
+            max_piece_len,
         }
     }
 
@@ -200,6 +215,87 @@ impl Unigram {
             out.push(id);
         }
         out
+    }
+
+    /// Precomputes the Viterbi lattice of `s` for [`Unigram::extends_with`].
+    pub fn lattice_of(&self, s: &[u8]) -> Lattice {
+        Lattice { best: self.lattice(s) }
+    }
+
+    /// Fast check that `encode(s[..i] · surface(t)) == encode(s[..i]) · [t]`,
+    /// where `lat` is the lattice of `s`, `i` a char boundary of `s`, and
+    /// `ext` the surface of the ordinary piece `t`. Only the lattice positions
+    /// past `i` are recomputed: positions up to `i` depend only on `s[..i]`.
+    /// Returns `None` when the fast path does not apply.
+    pub fn extends_with(
+        &self,
+        s: &[u8],
+        lat: &Lattice,
+        i: usize,
+        ext: &[u8],
+        t: TokenId,
+    ) -> Option<bool> {
+        if ext.is_empty() || self.pieces[t as usize].as_bytes() != ext || Some(t) == self.unk_id {
+            return None;
+        }
+        lat.best.get(i)?.as_ref()?;
+        let m = ext.len();
+        // nb[d] is the best entry ending at i + d, for d in 1..=m.
+        let mut nb: Vec<Option<Best>> = vec![None; m + 1];
+        let mut buf: Vec<u8> = Vec::with_capacity(self.trie_max_len() + m);
+        let lo = i.saturating_sub(self.trie_max_len());
+        // Starts before i: edges that cross i, in increasing start order.
+        for k in lo..i {
+            let Some(here) = lat.best[k] else { continue };
+            buf.clear();
+            buf.extend_from_slice(&s[k..i]);
+            buf.extend_from_slice(ext);
+            let cross = i - k;
+            self.trie.prefixes_of(&buf, |len, id| {
+                if len > cross {
+                    let d = len - cross;
+                    let cand = here.score + self.scores[id as usize];
+                    if nb[d].map_or(true, |b| cand > b.score) {
+                        nb[d] = Some(Best { score: cand, start: Some(k), id });
+                    }
+                }
+            });
+        }
+        // Starts at i and inside ext.
+        let mut pos = 0;
+        while pos < m {
+            let here = if pos == 0 { lat.best[i] } else { nb[pos] };
+            let mblen = Self::char_len(ext, pos);
+            if let Some(here) = here {
+                let mut has_single = false;
+                self.trie.prefixes_of(&ext[pos..], |len, id| {
+                    let d = pos + len;
+                    let cand = here.score + self.scores[id as usize];
+                    if nb[d].map_or(true, |b| cand > b.score) {
+                        nb[d] = Some(Best { score: cand, start: Some(i + pos), id });
+                    }
+                    if len == mblen {
+                        has_single = true;
+                    }
+                });
+                if !has_single {
+                    if let Some(unk) = self.unk_id {
+                        let d = pos + mblen;
+                        let cand = here.score + self.unk_score;
+                        if nb[d].map_or(true, |b| cand > b.score) {
+                            nb[d] = Some(Best { score: cand, start: Some(i + pos), id: unk });
+                        }
+                    }
+                }
+            }
+            pos += mblen;
+        }
+        Some(nb[m].is_some_and(|b| b.start == Some(i) && b.id == t))
+    }
+
+    /// Length in bytes of the longest piece.
+    fn trie_max_len(&self) -> usize {
+        self.max_piece_len
     }
 
     /// Total score of a token sequence (sum of piece scores).
