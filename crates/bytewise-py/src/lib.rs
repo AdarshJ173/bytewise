@@ -7,6 +7,9 @@ use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pyo3::types::PyBytes;
 
+/// A cover as Python sees it: `(empty, [(context, next), ...])`.
+type PyCover = (bool, Vec<(Vec<u32>, Vec<u32>)>);
+
 /// A HuggingFace `tokenizer.json` tokenizer (BPE or Unigram).
 #[pyclass(frozen)]
 struct Tokenizer {
@@ -90,7 +93,7 @@ impl Tokenizer {
     }
 }
 
-fn branches(c: Cover) -> (bool, Vec<(Vec<u32>, Vec<u32>)>) {
+fn branches(c: Cover) -> PyCover {
     (
         c.empty,
         c.branches
@@ -126,7 +129,7 @@ impl Coverer {
 
     /// Cover of a normalized byte prefix: `(empty, [(context, next), ...])`.
     /// `empty` is true only for the empty prefix.
-    fn cover(&self, prefix: &[u8]) -> PyResult<(bool, Vec<(Vec<u32>, Vec<u32>)>)> {
+    fn cover(&self, prefix: &[u8]) -> PyResult<PyCover> {
         let c = self
             .inner
             .cover_normalized(prefix)

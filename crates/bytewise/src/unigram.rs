@@ -353,7 +353,7 @@ mod tests {
     fn prefix_closure_on_random_strings() {
         // Every prefix of a Viterbi path is the Viterbi path of its text.
         let m = toy();
-        let alphabet = [b'a', b'b', b'c'];
+        let alphabet = *b"abc";
         let mut state = 12345u64;
         for _ in 0..2000 {
             state = state

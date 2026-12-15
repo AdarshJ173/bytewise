@@ -11,6 +11,8 @@
 //! (provably small) set of valid token sequences that cover a byte prefix.
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
+// A one-element Vec of the whole range is a list of pieces, not a typo.
+#![allow(clippy::single_range_in_vec_init)]
 
 pub mod added;
 pub mod bpe;
