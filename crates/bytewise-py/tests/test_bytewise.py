@@ -115,3 +115,45 @@ def test_incremental_priming_matches_fresh():
             assert math.isclose(a, b, abs_tol=1e-4), (t[:k], a, b)
     # Shared prefixes were not run again.
     assert primed_tokens < sum(len(tok.encode(t)) + 1 for t in texts)
+
+
+def _tiny_gpt2(tok, seed):
+    import torch
+    import transformers
+
+    torch.manual_seed(seed)
+    cfg = transformers.GPT2Config(n_layer=1, n_head=2, n_embd=16, vocab_size=tok.vocab_size)
+    return transformers.GPT2LMHeadModel(cfg).eval()
+
+
+def test_next_byte_chain_rule_and_generation():
+    pytest.importorskip("torch")
+    pytest.importorskip("transformers")
+    from bytewise.torch import ByteLM
+
+    tok = load("gpt2")
+    lm = ByteLM(_tiny_gpt2(tok, 2), tok, prompt=[50256], eos=50256)
+    p = b"The capi"
+    nb = lm.next_byte_logprobs(p)
+    for b in b"tx ":
+        want = lm.prefix_logprob(p + bytes([b])) - lm.prefix_logprob(p)
+        assert math.isclose(nb[b], want, abs_tol=1e-4)
+    out = lm.generate(p, max_bytes=6, rng=np.random.default_rng(0))
+    assert len(out) <= 6
+
+
+def test_bayes_mixture_is_a_mixture_of_whole_texts():
+    pytest.importorskip("torch")
+    pytest.importorskip("transformers")
+    from bytewise.ensemble import ByteMixture
+    from bytewise.torch import ByteLM
+
+    tok = load("gpt2")
+    a = ByteLM(_tiny_gpt2(tok, 3), tok, prompt=[50256])
+    b = ByteLM(_tiny_gpt2(tok, 4), tok, prompt=[50256])
+    mix = ByteMixture([a, b], weights=[0.3, 0.7])
+    p, nxt = b"Hello w", ord("o")
+    got = mix.next_byte_logprobs(p)[nxt]
+    num = np.logaddexp(math.log(0.3) + a.prefix_logprob(p + b"o"), math.log(0.7) + b.prefix_logprob(p + b"o"))
+    den = np.logaddexp(math.log(0.3) + a.prefix_logprob(p), math.log(0.7) + b.prefix_logprob(p))
+    assert math.isclose(got, num - den, abs_tol=1e-4)
