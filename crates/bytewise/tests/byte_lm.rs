@@ -120,12 +120,56 @@ fn check(name: &str, cfg: serde_json::Value, alphabet: &[char], seed: u64) {
             if p < norm.len() {
                 chain += next[norm[p] as usize];
             }
+            check_healing(&tok, &mut blm, prefix, &next, eos);
         }
     }
     eprintln!(
         "{name}: max |Σ P(next byte) − 1| = {worst:.2e}, {} model calls",
         blm.lm().calls()
     );
+}
+
+/// Healing posterior: resuming from a cover sequence drawn ∝ q gives the
+/// same next-byte distribution as the byte-level model.
+fn check_healing(
+    tok: &Tokenizer,
+    blm: &mut ByteLm<'_, CanonicalLm<'_>>,
+    prefix: &[u8],
+    want: &[f64],
+    eos: TokenId,
+) {
+    let cover = blm.coverer().cover_normalized(prefix).unwrap();
+    let leaves = blm.leaf_logprobs(&cover);
+    let z = logsumexp(leaves.iter().map(|l| l.1));
+    let mut got = vec![0.0f64; 257];
+    for (seq, lp) in leaves {
+        let w = (lp - z).exp();
+        let text = tok.vocab().decode(&seq);
+        if text.len() > prefix.len() {
+            got[text[prefix.len()] as usize] += w;
+        } else {
+            let next = blm.lm_mut().next_logprobs(&seq);
+            for (t, &l) in next.iter().enumerate() {
+                let pr = w * (l as f64).exp();
+                if pr == 0.0 {
+                    continue;
+                }
+                if t as TokenId == eos {
+                    got[256] += pr;
+                } else {
+                    got[tok.vocab().surface(t as TokenId)[0] as usize] += pr;
+                }
+            }
+        }
+    }
+    for b in 0..257 {
+        let w = want[b].exp();
+        assert!(
+            (got[b] - w).abs() < 1e-5,
+            "healing: byte {b} after {prefix:?}: {} vs {w}",
+            got[b]
+        );
+    }
 }
 
 #[test]
