@@ -51,4 +51,19 @@ pub const REAL: &[&str] = &[
 ];
 
 /// Further real tokenizers, fetched from the HuggingFace Hub.
-pub const HUB: &[&str] = &["xglm", "qwen25", "bloom", "smollm2"];
+pub const HUB: &[&str] = &[
+    "xglm",
+    "qwen25",
+    "bloom",
+    "smollm2",
+    "pythia",
+    "olmo2",
+    "starcoder2",
+    "deepseek_coder",
+    "granite3",
+    "phi2",
+    "phi3",
+    "mistral",
+    "stablelm2",
+    "falcon",
+];
