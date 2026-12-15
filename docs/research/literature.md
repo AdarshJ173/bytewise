@@ -26,9 +26,8 @@ token.
   (Table 1). The authors leave non-deterministic/Unigram tokenizers explicitly open
   (Appendix A, "Nondeterministic tokenizers").
 * **Earlier exact methods.** Vieira et al. (prefix covering; exponential, plus a beam
-  approximation), Phan et al. (exact byte-level, SentencePiece only, assumes prefix
-  closure of valid sequences, which fails for real pretokenizers), Turaga (back
-  tokenization, worst-case exponential).
+  approximation), Turaga (back tokenization, worst-case exponential), and Phan et al.
+  (below).
 * **Transducing Language Models** (2603.05193; code: `genlm-bytes`): a general
   FST-composition framework with exact and approximate (beam) algorithms. General but
   heavy, and Python.
@@ -38,6 +37,31 @@ token.
   languages* (2607.26831): models leak probability to non-canonical sequences, and the
   leak varies by language. Any exact method must state precisely what it does with that
   mass.
+
+## 1b. Byte-level ensembles and vocabulary reduction (second sweep)
+
+* *Exact Byte-Level Probabilities from Tokenized Language Models for FIM-Tasks and
+  Model Ensembles* (Phan et al., 2410.09303, ICLR 2025). Same object as our cover
+  ("cover encodings"), proved to partition the strings with a given prefix (their
+  Byte-Token Representation lemma). Covers are found right to left by re-tokenizing
+  each candidate; an incremental update gives next-byte distributions with O(1)
+  model calls per byte. Applications: fill-in-the-middle code completion and
+  ensembles of models with different vocabularies (MMLU, HumanEval). They name
+  memory use and extra linear work per byte as limitations; tokenizer coverage
+  beyond the BPE models they evaluate is not discussed.
+* *Ensembling Language Models with Sequential Monte Carlo* (2603.05432). Defines
+  globally normalized `f`-ensembles over a shared byte alphabet and samples them
+  with SMC, since exact next-symbol probabilities of the ensemble are intractable.
+  Builds on byte-level views of each model.
+* *Lossless Vocabulary Reduction for Auto-Regressive LMs* (2510.08102, ICLR 2026).
+  Generalizes byte-level reduction to any sub-vocabulary (e.g. the intersection of
+  two models' vocabularies) so ensembles can step more than one byte at a time.
+
+**Consequence for this project.** Cross-tokenizer byte-level ensembling is
+established; our ensemble experiment is a use of the engine, not a claim of novelty.
+What remains open, and what `bytewise` addresses, is coverage and verification:
+Unigram models, real multi-stage pretokenizers with lookahead, byte fallback and
+missing base bytes, exactness checked against brute force, and a fast native core.
 
 ## 2. The same primitive is rebuilt over and over
 
