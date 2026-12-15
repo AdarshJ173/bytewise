@@ -15,6 +15,7 @@
 pub mod bytelevel;
 pub mod regex;
 pub mod trie;
+pub mod vocab;
 
 /// Identifier of a token in a tokenizer vocabulary.
 pub type TokenId = u32;
