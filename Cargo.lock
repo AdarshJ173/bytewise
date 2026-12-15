@@ -78,6 +78,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "bytewise-capi"
+version = "0.1.0"
+dependencies = [
+ "bytewise",
+]
+
+[[package]]
 name = "bytewise-cli"
 version = "0.1.0"
 dependencies = [

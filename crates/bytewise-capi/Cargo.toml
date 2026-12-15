@@ -1,0 +1,15 @@
+[package]
+name = "bytewise-capi"
+description = "C ABI for bytewise: tokenizers and exact prefix covers from C, C++ or any FFI."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[lib]
+name = "bytewise_c"
+crate-type = ["cdylib", "staticlib", "rlib"]
+
+[dependencies]
+bytewise = { path = "../bytewise" }
