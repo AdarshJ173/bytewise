@@ -221,8 +221,9 @@ mod tests {
     }
 
     #[test]
-    fn unknown_characters_without_fallback_are_dropped_or_unk() {
+    fn unknown_characters_without_fallback_or_unk_are_dropped() {
         let m = toy();
-        assert_eq!(m.encode_piece("aéb".as_bytes()), vec![0, 1]);
+        // 'é' is dropped, which makes 'a' and 'b' adjacent: they merge.
+        assert_eq!(m.encode_piece("aéb".as_bytes()), vec![3]);
     }
 }
