@@ -7,8 +7,18 @@ name = "bytewise"
 description = "Exact byte-level probabilities from any tokenized language model"
 requires-python = ">=3.9"
 license = { text = "MIT OR Apache-2.0" }
-classifiers = ["Programming Language :: Rust", "Programming Language :: Python :: 3"]
+keywords = ["tokenization", "language-models", "prompt-boundary", "token-healing", "byte-level"]
+classifiers = [
+    "Programming Language :: Rust",
+    "Programming Language :: Python :: 3",
+    "Topic :: Scientific/Engineering :: Artificial Intelligence",
+    "Typing :: Typed",
+]
+dependencies = ["numpy"]
 dynamic = ["version"]
+
+[project.urls]
+Repository = "https://github.com/AdarshJ173/bytewise"
 
 [project.optional-dependencies]
 torch = ["torch", "transformers"]
