@@ -286,6 +286,27 @@ impl Regex {
         out
     }
 
+    /// Appends to `out` an identifier of every character test in the pattern
+    /// (literal or class, in the main program and in lookaheads) that `c`
+    /// passes. Two strings whose characters have equal signatures behave
+    /// identically under the pattern.
+    pub fn char_signature(&self, c: char, out: &mut Vec<u32>) {
+        let mut k = 0u32;
+        for prog in std::iter::once(&self.main).chain(self.looks.iter()) {
+            for inst in &prog.insts {
+                let hit = match inst {
+                    Inst::Char(x) => *x == c,
+                    Inst::Class(id) => self.class_matches(*id, c),
+                    _ => continue,
+                };
+                if hit {
+                    out.push(k);
+                }
+                k += 1;
+            }
+        }
+    }
+
     /// Like [`Regex::match_at`] with `eof = false`, also reporting whether a
     /// match at `start` is certain whatever the continuation: the second
     /// element is `true` when some match (possibly empty) is guaranteed and
