@@ -110,6 +110,14 @@ fn check(name: &str, cfg: serde_json::Value, alphabet: &[char], seed: u64) {
                 "{name}: chain rule at {prefix:?}: {lp} vs {chain}"
             );
             let next = blm.next_byte_logprobs(prefix).unwrap();
+            let slow = blm.next_byte_logprobs_reference(prefix).unwrap();
+            for b in 0..257 {
+                let (x, y) = (next[b].exp(), slow[b].exp());
+                assert!(
+                    (x - y).abs() < 1e-6,
+                    "{name}: joint next-byte cover differs at {b}: {x} vs {y}"
+                );
+            }
             let total = logsumexp(next.iter().copied()).exp();
             worst = worst.max((total - 1.0).abs());
             assert!(

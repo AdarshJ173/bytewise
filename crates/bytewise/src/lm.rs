@@ -251,8 +251,35 @@ impl<'t, M: TokenLm> ByteLm<'t, M> {
     }
 
     /// Log-probabilities of each next byte after `prefix` (index 0..=255),
-    /// and of the end of text (index 256), normalized by `P(prefix)`.
+    /// and of the end of text (index 256), normalized by `P(prefix)`. Uses
+    /// one joint cover of all one-byte extensions.
     pub fn next_byte_logprobs(&mut self, prefix: &[u8]) -> Result<Vec<f64>, CoverError> {
+        let base = self.prefix_logprob(prefix)?;
+        let cover = self.cov.cover_next_bytes(prefix)?;
+        let mut terms: Vec<Vec<f64>> = vec![Vec::new(); 256];
+        let k = self.prompt.len();
+        for b in &cover.branches {
+            let ctx = self.with_prompt(&b.context);
+            let lp_ctx = self.lm.seq_logprob(&ctx, k);
+            if lp_ctx == f64::NEG_INFINITY {
+                continue;
+            }
+            let next = self.lm.next_logprobs(&ctx);
+            let v = self.cov.tokenizer().vocab();
+            let start: usize = b.context.iter().map(|&t| v.surface(t).len()).sum();
+            for &t in &b.next {
+                let byte = v.surface(t)[prefix.len() - start];
+                terms[byte as usize].push(lp_ctx + next[t as usize] as f64);
+            }
+        }
+        let mut out: Vec<f64> = terms.into_iter().map(|t| logsumexp(t) - base).collect();
+        out.push(self.end_logprob(prefix)? - base);
+        Ok(out)
+    }
+
+    /// Like [`ByteLm::next_byte_logprobs`], with one cover per byte (slow;
+    /// for testing).
+    pub fn next_byte_logprobs_reference(&mut self, prefix: &[u8]) -> Result<Vec<f64>, CoverError> {
         let base = self.prefix_logprob(prefix)?;
         let mut out = vec![f64::NEG_INFINITY; 257];
         let mut buf = prefix.to_vec();
