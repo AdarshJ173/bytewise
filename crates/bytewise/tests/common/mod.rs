@@ -1,6 +1,8 @@
 //! Shared helpers for integration tests.
 #![allow(dead_code)]
 
+pub mod synth;
+
 use bytewise::tokenizer::Tokenizer;
 use std::path::PathBuf;
 
