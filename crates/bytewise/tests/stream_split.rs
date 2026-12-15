@@ -1,0 +1,54 @@
+//! Soundness of streaming pretokenization: for every prefix of a real text,
+//! the split the pretokenizer makes of the *full* text, restricted to the
+//! prefix, must be among the hypotheses `split_prefix` returns for the prefix.
+
+mod common;
+
+use bytewise::pretokenizer::PrefixSplit;
+
+fn restrict(full: &[std::ops::Range<usize>], p: usize) -> PrefixSplit {
+    let closed: Vec<_> = full.iter().filter(|r| r.end <= p).cloned().collect();
+    let open = full.iter().find(|r| r.end > p).map_or(p, |r| r.start);
+    PrefixSplit { closed, open }
+}
+
+fn check(name: &str) {
+    let Some(tok) = common::load(name) else { return };
+    let Some(pre) = tok.pretokenizer() else {
+        eprintln!("{name}: no pretokenizer");
+        return;
+    };
+    let mut nhyp = 0usize;
+    let mut nprefix = 0usize;
+    let mut worst = 0usize;
+    for text in common::texts() {
+        let t = tok.normalize(&text);
+        let full = pre.split(&t);
+        for p in (0..=t.len()).filter(|&p| t.is_char_boundary(p)) {
+            let hyps = pre.split_prefix(&t[..p]);
+            let want = restrict(&full, p);
+            assert!(
+                hyps.contains(&want),
+                "{name}: prefix {:?} of {:?}: true split {:?} not in {:?}",
+                &t[..p],
+                t,
+                want,
+                hyps
+            );
+            nhyp += hyps.len();
+            nprefix += 1;
+            worst = worst.max(hyps.len());
+        }
+    }
+    eprintln!(
+        "{name}: {nprefix} prefixes, {:.2} hypotheses on average, at most {worst}",
+        nhyp as f64 / nprefix as f64
+    );
+}
+
+#[test]
+fn real_pretokenizers() {
+    for name in common::REAL {
+        check(name);
+    }
+}
