@@ -87,3 +87,13 @@ fn xglm() {
 fn qwen25() {
     check("qwen25");
 }
+
+#[test]
+fn bloom() {
+    check("bloom");
+}
+
+#[test]
+fn smollm2() {
+    check("smollm2");
+}
