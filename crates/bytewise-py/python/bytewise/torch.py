@@ -9,6 +9,8 @@ model call per branch (usually one or two).
 
 from __future__ import annotations
 
+import copy
+import inspect
 import math
 from typing import Dict, List, Optional, Sequence, Tuple, Union
 
@@ -59,9 +61,53 @@ class ByteLM:
         self.batch_size = batch_size
         self.device = device or next(model.parameters()).device
         self._memo: Dict[Tuple[int, ...], Tuple[float, np.ndarray]] = {}
+        self._primed: Optional[Tuple[Tuple[int, ...], object]] = None
+        # transformers 5 renamed `past_key_values` to `cache`.
+        params = inspect.signature(model.forward).parameters
+        self._cache_kw = "cache" if "cache" in params else "past_key_values"
         self.forward_tokens = 0
 
     # -- token-level scoring -------------------------------------------------
+
+    @torch.no_grad()
+    def prime(self, ids: Sequence[int]) -> None:
+        """Scores every prefix of ``ids`` (without the prompt) in one forward
+        pass and keeps its KV cache. Later contexts that share a prefix with
+        ``ids`` cost only their extra tokens. Prime with the canonical
+        encoding of a text before asking about its prefixes."""
+        ids = tuple(ids)
+        seq = self.prompt + list(ids)
+        x = torch.tensor([seq], device=self.device)
+        out = self.model(input_ids=x, use_cache=True)
+        logp = torch.log_softmax(out.logits[0].float(), dim=-1).cpu()
+        self.forward_tokens += len(seq)
+        p = len(self.prompt)
+        tgt = torch.tensor(ids, dtype=torch.long)
+        steps = logp[p - 1 : len(seq) - 1].gather(1, tgt[:, None])[:, 0].double().numpy() if ids else np.zeros(0)
+        cum = np.concatenate([[0.0], np.cumsum(steps)])
+        for j in range(len(ids) + 1):
+            self._memo.setdefault(ids[:j], (float(cum[j]), logp[p - 1 + j].numpy()))
+        self._primed = (ids, getattr(out, "cache", None) or out.past_key_values)
+
+    @torch.no_grad()
+    def _extend(self, key: Tuple[int, ...], j: int) -> None:
+        """Scores ``key`` from the primed cache, which matches its first
+        ``j`` tokens."""
+        base_lp, base_next = self._memo[key[:j]]
+        cache = copy.deepcopy(self._primed[1])
+        # A negative argument removes that many positions, in every
+        # transformers version that has `crop`.
+        drop = cache.get_seq_length() - (len(self.prompt) + j)
+        if drop > 0:
+            cache.crop(-drop)
+        extra = list(key[j:])
+        x = torch.tensor([extra], device=self.device)
+        out = self.model(input_ids=x, use_cache=True, **{self._cache_kw: cache})
+        logp = torch.log_softmax(out.logits[0].float(), dim=-1).cpu()
+        self.forward_tokens += len(extra)
+        lp = base_lp + float(base_next[extra[0]])
+        lp += float(sum(logp[i - 1, extra[i]] for i in range(1, len(extra))))
+        self._memo[key] = (lp, logp[-1].numpy())
 
     @torch.no_grad()
     def score_contexts(self, contexts: Sequence[Sequence[int]]) -> List[Tuple[float, np.ndarray]]:
@@ -69,6 +115,17 @@ class ByteLM:
         log q(. | context))``. Memoized."""
         keys = [tuple(c) for c in contexts]
         todo = sorted({k for k in keys if k not in self._memo}, key=len)
+        if self._primed is not None:
+            path, rest = self._primed[0], []
+            for k in todo:
+                j = 0
+                while j < min(len(k), len(path)) and k[j] == path[j]:
+                    j += 1
+                if j > 0:
+                    self._extend(k, j)
+                else:
+                    rest.append(k)
+            todo = rest
         for i in range(0, len(todo), self.batch_size):
             batch = todo[i : i + self.batch_size]
             seqs = [self.prompt + list(k) for k in batch]
@@ -90,6 +147,7 @@ class ByteLM:
 
     def clear_cache(self) -> None:
         self._memo.clear()
+        self._primed = None
 
     # -- byte-level probabilities -------------------------------------------
 

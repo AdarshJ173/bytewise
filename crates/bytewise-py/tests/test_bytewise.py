@@ -66,3 +66,27 @@ def test_byte_lm_with_random_gpt2():
     lp1 = lm.prefix_logprob(p)
     lp2 = lm.prefix_logprob(p + "i")
     assert math.isclose(lp2 - lp1, nb[ord("i")], abs_tol=1e-4)
+
+
+def test_primed_scores_match_full_forward():
+    torch = pytest.importorskip("torch")
+    transformers = pytest.importorskip("transformers")
+    from bytewise.torch import ByteLM
+
+    tok = load("gpt2")
+    torch.manual_seed(0)
+    cfg = transformers.GPT2Config(n_layer=2, n_head=2, n_embd=32, vocab_size=tok.vocab_size)
+    model = transformers.GPT2LMHeadModel(cfg).eval()
+    plain = ByteLM(model, tok, prompt=[50256])
+    primed = ByteLM(model, tok, prompt=[50256])
+    text = "The capital of France is Paris."
+    primed.prime(tok.encode(text))
+    for cut in range(1, len(text)):
+        a = plain.prefix_logprob(text[:cut])
+        b = primed.prefix_logprob(text[:cut])
+        assert math.isclose(a, b, abs_tol=1e-4), (text[:cut], a, b)
+    # Contexts off the primed path (sharing no prefix) still work.
+    ctx = tok.encode("Hello")
+    (a,), (b,) = plain.score_contexts([ctx]), primed.score_contexts([ctx])
+    assert math.isclose(a[0], b[0], abs_tol=1e-4)
+    assert primed.forward_tokens < plain.forward_tokens
