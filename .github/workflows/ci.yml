@@ -32,6 +32,11 @@ jobs:
         run: cargo clippy --workspace --all-targets --release -- -D warnings
       - name: Tests
         run: cargo test --workspace --release
+      - name: C example
+        run: |
+          cc -O2 -Wall -Wextra -Werror -Icrates/bytewise-capi/include \
+            crates/bytewise-capi/examples/cover.c -Ltarget/release -lbytewise_c -o cover_c
+          LD_LIBRARY_PATH=target/release ./cover_c data/tokenizers/gpt2.json "The capital of Fra"
 
   python:
     runs-on: ubuntu-latest
