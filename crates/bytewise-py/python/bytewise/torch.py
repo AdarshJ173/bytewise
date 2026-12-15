@@ -71,22 +71,47 @@ class ByteLM:
 
     @torch.no_grad()
     def prime(self, ids: Sequence[int]) -> None:
-        """Scores every prefix of ``ids`` (without the prompt) in one forward
-        pass and keeps its KV cache. Later contexts that share a prefix with
-        ``ids`` cost only their extra tokens. Prime with the canonical
-        encoding of a text before asking about its prefixes."""
+        """Scores every prefix of ``ids`` (without the prompt) and keeps the
+        KV cache. Later contexts that share a prefix with ``ids`` cost only
+        their extra tokens. Prime with the canonical encoding of a text
+        before asking about its prefixes. Priming again reuses the cache for
+        the part shared with the previous ``ids``, so priming step by step
+        during generation costs one pass over the text in total."""
         ids = tuple(ids)
-        seq = self.prompt + list(ids)
-        x = torch.tensor([seq], device=self.device)
-        out = self.model(input_ids=x, use_cache=True)
-        logp = torch.log_softmax(out.logits[0].float(), dim=-1).cpu()
-        self.forward_tokens += len(seq)
         p = len(self.prompt)
-        tgt = torch.tensor(ids, dtype=torch.long)
-        steps = logp[p - 1 : len(seq) - 1].gather(1, tgt[:, None])[:, 0].double().numpy() if ids else np.zeros(0)
-        cum = np.concatenate([[0.0], np.cumsum(steps)])
-        for j in range(len(ids) + 1):
-            self._memo.setdefault(ids[:j], (float(cum[j]), logp[p - 1 + j].numpy()))
+        j, cache = 0, None
+        if self._primed is not None:
+            old, cache = self._primed
+            while j < min(len(old), len(ids)) and old[j] == ids[j]:
+                j += 1
+            if j == 0:
+                cache = None
+        if cache is None:
+            x = torch.tensor([self.prompt + list(ids)], device=self.device)
+            out = self.model(input_ids=x, use_cache=True)
+            logp = torch.log_softmax(out.logits[0, p - 1 :].float(), dim=-1).cpu()
+            self.forward_tokens += x.shape[1]
+            # logp[k]: next-token distribution after ids[:k].
+            self._memo.setdefault((), (0.0, logp[0].numpy()))
+            first = 0
+        else:
+            drop = cache.get_seq_length() - (p + j)
+            if drop > 0:
+                cache.crop(-drop)
+            if j == len(ids):
+                self._primed = (ids, cache)
+                return
+            x = torch.tensor([list(ids[j:])], device=self.device)
+            out = self.model(input_ids=x, use_cache=True, **{self._cache_kw: cache})
+            # logp[k - j - 1]: next-token distribution after ids[:k], k > j.
+            logp = torch.log_softmax(out.logits[0].float(), dim=-1).cpu()
+            self.forward_tokens += x.shape[1]
+            first = j
+        lp, nxt = self._memo[ids[:first]]
+        for k in range(first + 1, len(ids) + 1):
+            lp = lp + float(nxt[ids[k - 1]])
+            nxt = logp[k if cache is None else k - j - 1].numpy()
+            self._memo.setdefault(ids[:k], (lp, nxt))
         self._primed = (ids, getattr(out, "cache", None) or out.past_key_values)
 
     @torch.no_grad()

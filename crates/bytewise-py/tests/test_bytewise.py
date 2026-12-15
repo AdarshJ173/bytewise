@@ -90,3 +90,28 @@ def test_primed_scores_match_full_forward():
     (a,), (b,) = plain.score_contexts([ctx]), primed.score_contexts([ctx])
     assert math.isclose(a[0], b[0], abs_tol=1e-4)
     assert primed.forward_tokens < plain.forward_tokens
+
+
+def test_incremental_priming_matches_fresh():
+    torch = pytest.importorskip("torch")
+    transformers = pytest.importorskip("transformers")
+    from bytewise.torch import ByteLM
+
+    tok = load("gpt2")
+    torch.manual_seed(1)
+    cfg = transformers.GPT2Config(n_layer=2, n_head=2, n_embd=32, vocab_size=tok.vocab_size)
+    model = transformers.GPT2LMHeadModel(cfg).eval()
+    fresh = ByteLM(model, tok, prompt=[50256])
+    inc = ByteLM(model, tok, prompt=[50256])
+    texts = ["The cat", "The cat sat", "The dog", "A bird", "A bird flew"]
+    for t in texts:
+        inc.prime(tok.encode(t))
+    primed_tokens = inc.forward_tokens
+    for t in texts:
+        fresh.clear_cache()
+        fresh.prime(tok.encode(t))
+        for k in range(1, len(t) + 1):
+            a, b = fresh.prefix_logprob(t[:k]), inc.prefix_logprob(t[:k])
+            assert math.isclose(a, b, abs_tol=1e-4), (t[:k], a, b)
+    # Shared prefixes were not run again.
+    assert primed_tokens < sum(len(tok.encode(t)) + 1 for t in texts)
