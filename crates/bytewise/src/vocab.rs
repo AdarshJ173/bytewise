@@ -35,6 +35,7 @@ pub struct Vocab {
     special: Vec<bool>,
     trie: ByteTrie,
     max_surface_len: usize,
+    kind: SurfaceKind,
 }
 
 impl Vocab {
@@ -71,6 +72,7 @@ impl Vocab {
         );
         let max_surface_len = surfaces.iter().map(Vec::len).max().unwrap_or(0);
         Self {
+            kind,
             strings,
             surfaces,
             special,
@@ -97,6 +99,11 @@ impl Vocab {
     /// The token's string as stored in the tokenizer file.
     pub fn string(&self, id: TokenId) -> &str {
         &self.strings[id as usize]
+    }
+
+    /// Whether `id` is a SentencePiece byte-fallback token (`<0xAB>`).
+    pub fn is_byte_fallback(&self, id: TokenId) -> bool {
+        self.kind == SurfaceKind::Utf8 && parse_byte_piece(&self.strings[id as usize]).is_some()
     }
 
     /// Whether `id` is a special/control token.
