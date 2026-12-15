@@ -176,7 +176,10 @@ impl<'a> Coverer<'a> {
                 return Err(CoverError::Unsupported(format!("pretokenizer {p:?}")));
             }
         }
-        Ok(Self { tok, reference: false })
+        Ok(Self {
+            tok,
+            reference: false,
+        })
     }
 
     /// Uses the slow reference checks (full re-encoding of every candidate)
@@ -206,7 +209,9 @@ impl<'a> Coverer<'a> {
                 // just the neighboring token.
                 Model::Bpe(m)
                     if !self.tok.vocab().is_byte_fallback(t)
-                        && !base.last().is_some_and(|&p| self.tok.vocab().is_byte_fallback(p)) =>
+                        && !base
+                            .last()
+                            .is_some_and(|&p| self.tok.vocab().is_byte_fallback(p)) =>
                 {
                     let v = self.tok.vocab();
                     let st = v.surface(t);
@@ -337,13 +342,19 @@ impl<'a> Coverer<'a> {
             }
             Err(_) => return Err(CoverError::InvalidUtf8),
         };
-        let continues = complete.len() < prefix.len();
+        // Strings that continue past the prefix...
         let splits = match self.tok.pretokenizer() {
-            Some(p) if continues => p.split_prefix_continuing(complete),
-            Some(p) => p.split_prefix(complete),
+            Some(p) => p.split_prefix_continuing(complete),
             None => vec![PrefixSplit::new(Vec::new(), 0)],
         };
         let mut branches: HashMap<Vec<TokenId>, Vec<TokenId>> = HashMap::new();
+        // ...and the string equal to the prefix, whose cover is its encoding.
+        if complete.len() == prefix.len() {
+            let mut ids = self.tok.encode_normalized(complete);
+            if let Some(last) = ids.pop() {
+                branches.entry(ids).or_default().push(last);
+            }
+        }
         for h in splits {
             let mut stem = Vec::new();
             for r in &h.closed {
