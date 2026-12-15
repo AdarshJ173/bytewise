@@ -11,12 +11,13 @@ For each tokenizer and language, this counts the character-boundary cuts of
 Universal Dependencies sentences where that happens.
 
 Usage:
-    python experiments/norm_boundary.py data/tokenizers/xglm.json ... > out.md
+    python experiments/norm_boundary.py [--nfd] data/tokenizers/xglm.json ... > out.md
 """
 
 from __future__ import annotations
 
 import sys
+import unicodedata
 from pathlib import Path
 
 import bytewise
@@ -25,7 +26,10 @@ UD = Path("/home/user/tokcache/ud")
 
 
 def main() -> None:
-    paths = sys.argv[1:]
+    # --nfd decomposes the input first, as text from macOS file systems or
+    # some input methods arrives.
+    nfd = "--nfd" in sys.argv
+    paths = [a for a in sys.argv[1:] if a != "--nfd"]
     toks = {Path(p).stem: bytewise.Tokenizer.from_file(p) for p in paths}
     langs = sorted(f.stem for f in UD.glob("*.txt"))
     print("| language | cuts | " + " | ".join(toks) + " |")
@@ -37,6 +41,8 @@ def main() -> None:
         cuts = 0
         bad = {n: 0 for n in toks}
         for s in lines:
+            if nfd:
+                s = unicodedata.normalize("NFD", s)
             for n, tok in toks.items():
                 full = tok.normalize(s)
                 for k in range(1, len(s)):
