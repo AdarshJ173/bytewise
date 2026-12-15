@@ -135,9 +135,8 @@ impl ByteTrie {
     }
 
     /// Calls `f(id, token_len)` for every token whose bytes start with `s`
-    /// (including tokens equal to `s`). `s` must be non-empty.
+    /// (including tokens equal to `s`; every token when `s` is empty).
     pub fn extensions_of(&self, s: &[u8], mut f: impl FnMut(TokenId, usize)) {
-        debug_assert!(!s.is_empty());
         let Some(start) = self.walk(s) else { return };
         let mut stack = vec![(start, s.len())];
         while let Some((n, depth)) = stack.pop() {

@@ -42,6 +42,8 @@
 use crate::pretokenizer::PrefixSplit;
 use crate::tokenizer::{Model, Tokenizer};
 use crate::TokenId;
+use rustc_hash::FxHashMap;
+use std::cell::RefCell;
 use std::collections::HashMap;
 
 /// The cover of a byte prefix: a prefix-free set of token sequences, grouped
@@ -162,11 +164,27 @@ struct OpenCtx<'u> {
 }
 
 /// Computes covers for one tokenizer.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub struct Coverer<'a> {
     tok: &'a Tokenizer,
     reference: bool,
+    cache: RefCell<Cache>,
 }
+
+/// Memoized checks. All entries are pure functions of the tokenizer.
+#[derive(Clone, Debug, Default)]
+struct Cache {
+    /// BPE pair canonicality; `(NONE, t)` for a single token.
+    pairs: FxHashMap<(TokenId, TokenId), bool>,
+    /// Character -> pretokenizer signature id.
+    char_sig: FxHashMap<char, u32>,
+    sig_ids: FxHashMap<Vec<u32>, u32>,
+    /// (signature string, partial, piece structure) -> can the open piece
+    /// hold the string.
+    hold: FxHashMap<(Vec<u32>, bool, Vec<usize>), bool>,
+}
+
+const NONE: TokenId = TokenId::MAX;
 
 impl<'a> Coverer<'a> {
     /// A coverer for `tok`.
@@ -179,6 +197,7 @@ impl<'a> Coverer<'a> {
         Ok(Self {
             tok,
             reference: false,
+            cache: RefCell::new(Cache::default()),
         })
     }
 
@@ -213,16 +232,20 @@ impl<'a> Coverer<'a> {
                             .last()
                             .is_some_and(|&p| self.tok.vocab().is_byte_fallback(p)) =>
                 {
+                    let p = base.last().copied().unwrap_or(NONE);
+                    if let Some(&ok) = self.cache.borrow().pairs.get(&(p, t)) {
+                        return ok;
+                    }
                     let v = self.tok.vocab();
-                    let st = v.surface(t);
-                    return match base.last() {
-                        None => m.encode_piece_merges(st) == [t],
-                        Some(&p) => {
-                            let mut pair = v.surface(p).to_vec();
-                            pair.extend_from_slice(st);
-                            m.encode_piece_merges(&pair) == [p, t]
-                        }
+                    let ok = if p == NONE {
+                        m.encode_piece_merges(v.surface(t)) == [t]
+                    } else {
+                        let mut pair = v.surface(p).to_vec();
+                        pair.extend_from_slice(v.surface(t));
+                        m.encode_piece_merges(&pair) == [p, t]
                     };
+                    self.cache.borrow_mut().pairs.insert((p, t), ok);
+                    return ok;
                 }
                 Model::Bpe(_) => {}
                 Model::Unigram(m) => {
@@ -237,6 +260,25 @@ impl<'a> Coverer<'a> {
         }
         let enc = self.encode_pc(buf);
         enc.len() == base.len() + 1 && enc[..base.len()] == base[..] && enc[base.len()] == t
+    }
+
+    /// Signature ids of the characters of `text` under `pre`.
+    fn signature(&self, pre: &crate::pretokenizer::PreTokenizer, text: &str) -> Vec<u32> {
+        let mut cache = self.cache.borrow_mut();
+        let Cache {
+            char_sig, sig_ids, ..
+        } = &mut *cache;
+        let mut buf = Vec::new();
+        text.chars()
+            .map(|c| {
+                *char_sig.entry(c).or_insert_with(|| {
+                    buf.clear();
+                    pre.char_signature(c, &mut buf);
+                    let n = sig_ids.len() as u32;
+                    *sig_ids.entry(buf.clone()).or_insert(n)
+                })
+            })
+            .collect()
     }
 
     /// Whether the open piece of `h` can extend to contain `tail` (bytes
@@ -256,11 +298,6 @@ impl<'a> Coverer<'a> {
             ),
             Err(_) => return false,
         };
-        let hyps = if partial {
-            pre.split_prefix_continuing(complete)
-        } else {
-            pre.split_prefix(complete)
-        };
         let want: Vec<_> = h
             .closed
             .iter()
@@ -268,24 +305,55 @@ impl<'a> Coverer<'a> {
             .map(|r| r.start - h.anchor..r.end - h.anchor)
             .collect();
         let o = h.open - h.anchor;
-        let end = complete.len();
-        hyps.iter().any(|g| {
-            (g.open == o && g.closed == want)
-                || (!partial
-                    && g.open == end
-                    && g.closed.len() == want.len() + 1
-                    && g.closed[..want.len()] == want[..]
-                    && g.closed[want.len()] == (o..end))
-        })
+        // Splitting only depends on character signatures, so memoize on the
+        // signature string and the piece structure (in char indices).
+        let char_at = |byte: usize| complete[..byte].chars().count();
+        let mut structure = vec![char_at(o)];
+        for r in &want {
+            structure.push(char_at(r.start));
+            structure.push(char_at(r.end));
+        }
+        let key = (self.signature(pre, complete), partial, structure);
+        if let Some(&ok) = self.cache.borrow().hold.get(&key) {
+            return ok;
+        }
+        let fast = if want.is_empty() && o == 0 {
+            pre.piece_can_hold(complete, partial)
+        } else {
+            None
+        };
+        let ok = fast.unwrap_or_else(|| {
+            let hyps = if partial {
+                pre.split_prefix_continuing(complete)
+            } else {
+                pre.split_prefix(complete)
+            };
+            let end = complete.len();
+            hyps.iter().any(|g| {
+                (g.open == o && g.closed == want)
+                    || (!partial
+                        && g.open == end
+                        && g.closed.len() == want.len() + 1
+                        && g.closed[..want.len()] == want[..]
+                        && g.closed[want.len()] == (o..end))
+            })
+        });
+        self.cache.borrow_mut().hold.insert(key, ok);
+        ok
     }
 
     /// Adds the cover of the open piece of `h` to `out`, as (tokens before
     /// the last, last token) pairs; the tokens before are relative to the
     /// start of the open piece. Returns whether the open piece is empty.
+    ///
+    /// With `beyond`, only sequences whose text extends past the prefix are
+    /// produced, including those whose last token starts exactly at its end:
+    /// the union of the covers of all one-byte extensions of the prefix.
     fn open_piece_cover(
         &self,
         prefix: &[u8],
         h: &PrefixSplit,
+        beyond: bool,
         out: &mut HashMap<Vec<TokenId>, Vec<TokenId>>,
     ) {
         let u = &prefix[h.open..];
@@ -299,13 +367,17 @@ impl<'a> Coverer<'a> {
         let vocab = self.tok.vocab();
         let lo = u.len().saturating_sub(vocab.max_surface_len());
         let mut buf = Vec::with_capacity(u.len() + vocab.max_surface_len());
-        for i in lo..u.len() {
+        let hi = if beyond { u.len() + 1 } else { u.len() };
+        for i in lo..hi {
             let base = self.encode_pc(&u[..i]);
             if i > 0 && base.is_empty() {
                 continue;
             }
             let mut next = Vec::new();
-            vocab.trie().extensions_of(&u[i..], |t, _| {
+            vocab.trie().extensions_of(&u[i..], |t, len| {
+                if beyond && i + len == u.len() {
+                    return;
+                }
                 buf.clear();
                 buf.extend_from_slice(&u[..i]);
                 buf.extend_from_slice(vocab.surface(t));
@@ -320,8 +392,8 @@ impl<'a> Coverer<'a> {
         if self.tok.model().whole_piece_shortcut() {
             // The whole (continued) piece may be a single vocabulary entry.
             let mut next = Vec::new();
-            vocab.trie().extensions_of(u, |t, _| {
-                if self.piece_can_hold(prefix, h, vocab.surface(t)) {
+            vocab.trie().extensions_of(u, |t, len| {
+                if !(beyond && len == u.len()) && self.piece_can_hold(prefix, h, vocab.surface(t)) {
                     next.push(t);
                 }
             });
@@ -335,6 +407,32 @@ impl<'a> Coverer<'a> {
         if prefix.is_empty() {
             return Ok(Cover::empty_prefix());
         }
+        self.cover_impl(prefix, false)
+    }
+
+    /// The union of the covers of `prefix · b` over all bytes `b` such that
+    /// `prefix · b` is a prefix of valid UTF-8, computed in one pass. Every
+    /// sequence's text extends past `prefix`; grouping its sequences by the
+    /// byte at `prefix.len()` gives each one-byte extension's cover.
+    pub fn cover_next_bytes(&self, prefix: &[u8]) -> Result<Cover, CoverError> {
+        let mut cover = self.cover_impl(prefix, true)?;
+        // Drop sequences whose next byte would make the text invalid UTF-8.
+        let v = self.tok.vocab();
+        let mut ext = prefix.to_vec();
+        for b in cover.branches.iter_mut() {
+            let start: usize = b.context.iter().map(|&t| v.surface(t).len()).sum();
+            b.next.retain(|&t| {
+                let s = v.surface(t);
+                ext.truncate(prefix.len());
+                ext.push(s[prefix.len() - start]);
+                crate::lm::valid_utf8_prefix(&ext)
+            });
+        }
+        cover.branches.retain(|b| !b.next.is_empty());
+        Ok(cover)
+    }
+
+    fn cover_impl(&self, prefix: &[u8], beyond: bool) -> Result<Cover, CoverError> {
         let complete = match std::str::from_utf8(prefix) {
             Ok(s) => s,
             Err(e) if e.error_len().is_none() => {
@@ -349,7 +447,7 @@ impl<'a> Coverer<'a> {
         };
         let mut branches: HashMap<Vec<TokenId>, Vec<TokenId>> = HashMap::new();
         // ...and the string equal to the prefix, whose cover is its encoding.
-        if complete.len() == prefix.len() {
+        if !beyond && complete.len() == prefix.len() {
             let mut ids = self.tok.encode_normalized(complete);
             if let Some(last) = ids.pop() {
                 branches.entry(ids).or_default().push(last);
@@ -360,7 +458,7 @@ impl<'a> Coverer<'a> {
             for r in &h.closed {
                 stem.extend(self.tok.model().encode_piece(&prefix[r.clone()]));
             }
-            if h.open == prefix.len() {
+            if h.open == prefix.len() && !beyond {
                 // The prefix ends exactly at a piece boundary.
                 if let Some(last) = stem.pop() {
                     branches.entry(stem).or_default().push(last);
@@ -368,7 +466,7 @@ impl<'a> Coverer<'a> {
                 continue;
             }
             let mut open = HashMap::new();
-            self.open_piece_cover(prefix, &h, &mut open);
+            self.open_piece_cover(prefix, &h, beyond, &mut open);
             for (base, next) in open {
                 let mut ctx = stem.clone();
                 ctx.extend(base);
