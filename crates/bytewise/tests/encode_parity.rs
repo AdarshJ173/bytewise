@@ -4,36 +4,18 @@
 //! fetched by `tools/fetch_tokenizers.py` into `$BYTEWISE_TOKCACHE` (default
 //! `data/tokenizers`); tests for missing files are skipped with a note.
 
-use bytewise::tokenizer::Tokenizer;
+mod common;
+
 use std::path::PathBuf;
 
-pub fn tokcache() -> PathBuf {
-    match std::env::var("BYTEWISE_TOKCACHE") {
-        Ok(p) => PathBuf::from(p),
-        Err(_) => PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../data/tokenizers"),
-    }
-}
-
-fn texts() -> Vec<String> {
-    include_str!("fixtures/multilingual.jsonl")
-        .lines()
-        .map(|l| serde_json::from_str::<String>(l).unwrap())
-        .collect()
-}
-
 fn check(name: &str) {
-    let path = tokcache().join(format!("{name}.json"));
-    if !path.exists() {
-        eprintln!("skipping {name}: {} not found (run tools/fetch_tokenizers.py)", path.display());
-        return;
-    }
-    let tok = Tokenizer::from_file(&path).unwrap();
+    let Some(tok) = common::load(name) else { return };
     let expected_src =
         std::fs::read_to_string(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(format!(
             "tests/fixtures/encode/{name}.jsonl"
         )))
         .unwrap();
-    let texts = texts();
+    let texts = common::texts();
     let mut failures = Vec::new();
     for (text, line) in texts.iter().zip(expected_src.lines()) {
         let expected: Vec<u32> = serde_json::from_str(line).unwrap();
