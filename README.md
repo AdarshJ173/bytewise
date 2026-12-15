@@ -1,0 +1,134 @@
+# bytewise
+
+**Exact byte-level probabilities from any tokenized language model.**
+
+Language models are trained on one canonical token sequence per string, but
+people and programs hand them text. When a prompt ends partway through what
+would have been a token (`"The capital of Fra"`), tokenizing the prompt
+conditions the model on a sequence it has never seen in training. The model's
+predictions then go badly wrong. This is the *prompt-boundary problem*:
+
+| GPT-2, prompt cut mid-token | true next byte, mean bits | top-1 accuracy |
+|---|---|---|
+| naive tokenization (English) | 7.70 | 10% |
+| **bytewise (English)** | **1.43** | **64%** |
+| naive tokenization (German) | 8.22 | 8% |
+| **bytewise (German)** | **2.82** | **46%** |
+
+bytewise removes the problem exactly, not heuristically. For a byte prefix
+`p`, it enumerates the **cover**: every token sequence that is the shortest
+canonical-encoding prefix reaching past `p`. The probability that the text
+starts with `p` is then a sum over the cover:
+
+```text
+P(text starts with p) = Σ_{t ∈ cover(p)} q(token sequence starts with t)
+```
+
+From that sum come next-byte distributions, conditional probabilities of
+arbitrary byte strings, and exact *prompt healing*: sampling the canonical
+tokenization of the prompt's end together with the continuation.
+
+## What is new
+
+* **Unigram models.** Prior exact methods (ByteSampler, genlm-bytes) handle
+  byte-level BPE only. bytewise also covers SentencePiece Unigram (T5, XGLM,
+  ALBERT…), using the fact that Viterbi segmentation is prefix-closed.
+* **Real pretokenizers, streamed.** Regex splits with lookaheads, Metaspace,
+  Digits and multi-stage sequences are run on prefixes as a set of
+  hypotheses. Each hypothesis records which piece boundaries could still move.
+* **Every BPE variant in use.** Byte-level BPE (GPT-2, Llama 3, Qwen,
+  BLOOM, SmolLM2), SentencePiece BPE with byte fallback (Llama 2), and
+  `ignore_merges`.
+* **Verified.** Covers are checked against a brute-force oracle on synthetic
+  tokenizers (no missing and no extra sequences) and for soundness on 10 real
+  tokenizers. Next-byte distributions sum to 1 within 2e-8.
+
+Theory: [`docs/research/covering.md`](docs/research/covering.md).
+Related work: [`docs/research/literature.md`](docs/research/literature.md).
+
+## Supported tokenizers
+
+Encoding matches HuggingFace `tokenizers` on a multilingual test set for:
+
+| tokenizer | family | covers |
+|---|---|---|
+| GPT-2 | byte-level BPE | ✓ |
+| Llama 3 | byte-level BPE, `ignore_merges` | ✓ |
+| Qwen 2.5 / Qwen 3 | byte-level BPE | ✓ |
+| BLOOM | byte-level BPE (missing base bytes) | ✓ |
+| SmolLM2 | byte-level BPE, two-stage pretokenizer | ✓ |
+| Llama 2 | SentencePiece BPE + byte fallback | ✓ |
+| XGLM | SentencePiece Unigram | ✓ |
+| T5 / ALBERT fixtures | SentencePiece Unigram | ✓ |
+
+## Use it
+
+### Python (PyTorch)
+
+```python
+from transformers import AutoModelForCausalLM
+import bytewise
+from bytewise.torch import ByteLM
+
+tok = bytewise.Tokenizer.from_file("tokenizer.json")
+model = AutoModelForCausalLM.from_pretrained("openai-community/gpt2")
+lm = ByteLM(model, tok, prompt=[50256])
+
+lp = lm.next_byte_logprobs(b"The capital of Fra")   # 257 entries: bytes + end
+lm.conditional_logprob("The capital of Fra", "nce")
+ids = lm.heal(b"The capital of Fra")                # samples a canonical leaf
+```
+
+Build the extension with `maturin build --release -m crates/bytewise-py/Cargo.toml`.
+
+### Command line
+
+```console
+$ bytewise cover -t gpt2.json "The capital of Fra" --limit 3
+1037 sequences in 3 branches
+["The", " capital", " of"] + " Franc"
+["The", " capital", " of"] + " France"
+["The", " capital", " of"] + " Frank"
+... (1034 more)
+computed in 7.96 ms
+```
+
+`bytewise info` describes a tokenizer; `bytewise encode -v` shows tokens.
+
+### Rust
+
+```rust
+use bytewise::{cover::Coverer, tokenizer::Tokenizer};
+
+let tok = Tokenizer::from_file("tokenizer.json")?;
+let cov = Coverer::new(&tok)?;
+let cover = cov.cover_normalized(tok.normalize("The capital of Fra").as_bytes())?;
+for b in &cover.branches {
+    // one LM call scores every `context + [t]` for t in b.next
+}
+```
+
+`bytewise::lm::ByteLm` wraps any `TokenLm` with next-byte distributions,
+prefix probabilities and healing.
+
+## Layout
+
+```text
+crates/bytewise      core: tokenizers, streaming pretokenizers, covers, byte LM
+crates/bytewise-cli  the `bytewise` command
+crates/bytewise-py   Python bindings (PyO3) and bytewise.torch
+experiments/         prompt-boundary experiments and results
+docs/research/       theory and literature notes
+tools/               fixture and tokenizer fetchers
+```
+
+## Tests
+
+```console
+python tools/fetch_tokenizers.py      # real tokenizers into data/tokenizers
+cargo test --workspace --release
+```
+
+## License
+
+MIT or Apache-2.0, at your option.
