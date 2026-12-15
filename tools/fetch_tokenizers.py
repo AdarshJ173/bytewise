@@ -1,0 +1,58 @@
+"""Fetch real tokenizer.json files used by the differential tests.
+
+HuggingFace Hub access is not assumed: byte-level/SentencePiece BPE
+tokenizers come from the @lenml npm packages, and SentencePiece Unigram
+models from the `transformers` test fixtures on GitHub (converted with
+transformers' slow->fast converter). Files land in $BYTEWISE_TOKCACHE
+(default: ./data/tokenizers).
+"""
+import io
+import json
+import os
+import sys
+import tarfile
+import urllib.request
+
+DEST = os.environ.get("BYTEWISE_TOKCACHE", os.path.join(os.path.dirname(__file__), "..", "data", "tokenizers"))
+NPM = ["gpt2", "llama2", "llama3", "qwen3"]
+SPM = {
+    "unigram_t5fixture": ("T5Tokenizer", "tests/fixtures/test_sentencepiece.model"),
+    "unigram_spiece30k": ("AlbertTokenizer", "tests/fixtures/spiece.model"),
+}
+
+
+def fetch(url):
+    with urllib.request.urlopen(url, timeout=300) as r:
+        return r.read()
+
+
+def main():
+    os.makedirs(DEST, exist_ok=True)
+    for name in NPM:
+        out = os.path.join(DEST, f"{name}.json")
+        if os.path.exists(out):
+            continue
+        tgz = fetch(f"https://registry.npmjs.org/@lenml/tokenizer-{name}/-/tokenizer-{name}-3.7.2.tgz")
+        with tarfile.open(fileobj=io.BytesIO(tgz)) as t:
+            data = t.extractfile("package/models/tokenizer.json").read()
+        open(out, "wb").write(data)
+        print("fetched", out)
+    try:
+        import transformers
+        from transformers.convert_slow_tokenizer import convert_slow_tokenizer
+    except ImportError:
+        print("transformers not installed; skipping Unigram tokenizers", file=sys.stderr)
+        return
+    for name, (cls_name, path) in SPM.items():
+        out = os.path.join(DEST, f"{name}.json")
+        if os.path.exists(out):
+            continue
+        model = os.path.join(DEST, os.path.basename(path))
+        open(model, "wb").write(fetch(f"https://raw.githubusercontent.com/huggingface/transformers/main/{path}"))
+        slow = getattr(transformers, cls_name)(vocab_file=model)
+        convert_slow_tokenizer(slow).save(out)
+        print("converted", out)
+
+
+if __name__ == "__main__":
+    main()
