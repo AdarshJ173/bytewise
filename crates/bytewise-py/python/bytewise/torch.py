@@ -85,6 +85,7 @@ class ByteLM:
         self.device = device or next(model.parameters()).device
         self._memo: Dict[Tuple[int, ...], Tuple[float, np.ndarray]] = {}
         self._primed: Optional[Tuple[Tuple[int, ...], object]] = None
+        self._surfaces: Optional[List[bytes]] = None
         # transformers 5 renamed `past_key_values` to `cache`.
         params = inspect.signature(model.forward).parameters
         self._cache_kw = "cache" if "cache" in params else "past_key_values"
@@ -233,6 +234,11 @@ class ByteLM:
             raise ValueError("normalization of prompt is not a prefix of prompt + continuation")
         return self.prefix_logprob(pc) - self.prefix_logprob(p)
 
+    def _surface(self, t: int) -> bytes:
+        if self._surfaces is None:
+            self._surfaces = [self.tok.token_bytes(i) for i in range(self.tok.vocab_size)]
+        return self._surfaces[t]
+
     def next_byte_logprobs(self, prefix: Text) -> np.ndarray:
         """Log-probabilities of the 256 next bytes and of the end of text
         (index 256), given the prefix."""
@@ -240,14 +246,44 @@ class ByteLM:
         base = self.prefix_logprob(p)
         branches = self.cov.cover_next_bytes(p)
         scored = self.score_contexts([c for c, _ in branches])
-        terms: List[List[float]] = [[] for _ in range(256)]
+        if not branches:
+            return np.array([-math.inf] * 256 + [self.end_logprob(p) - base])
+        vals, byts = [], []
         for (ctx, nxt), (lp, logq) in zip(branches, scored):
-            start = len(self.tok.decode_bytes(ctx))
-            for t in nxt:
-                b = self.tok.token_bytes(t)[len(p) - start]
-                terms[b].append(lp + float(logq[t]))
-        out = np.array([logsumexp(t) - base for t in terms] + [self.end_logprob(p) - base])
-        return out
+            off = len(p) - sum(len(self._surface(t)) for t in ctx)
+            nxt = np.asarray(nxt, dtype=np.int64)
+            vals.append(lp + logq[nxt].astype(np.float64))
+            byts.append(np.fromiter((self._surface(t)[off] for t in nxt), dtype=np.int64, count=len(nxt)))
+        v, b = np.concatenate(vals), np.concatenate(byts)
+        m = v.max()
+        acc = np.zeros(256)
+        np.add.at(acc, b, np.exp(v - m))
+        with np.errstate(divide="ignore"):
+            out = np.log(acc) + m - base
+        return np.append(out, self.end_logprob(p) - base)
+
+    def generate(
+        self,
+        prefix: Text,
+        max_bytes: int = 64,
+        temperature: float = 1.0,
+        rng: Optional[np.random.Generator] = None,
+    ) -> bytes:
+        """Samples a continuation byte by byte from the exact byte-level
+        distribution (normalized text). Stops at end of text (needs
+        ``eos``) or after ``max_bytes``. Returns the continuation."""
+        return sample_bytes(self, self._norm(prefix), max_bytes, temperature, rng)
+
+    def prime_text(self, text: bytes) -> None:
+        """Primes with the canonical encoding of the longest complete-UTF-8
+        prefix of ``text`` (normalized bytes)."""
+        for cut in range(len(text), max(len(text) - 4, -1), -1):
+            try:
+                s = text[:cut].decode("utf-8")
+            except UnicodeDecodeError:
+                continue
+            self.prime(self.tok.encode_normalized(s))
+            return
 
     def heal(self, prefix: Text, rng: Optional[np.random.Generator] = None) -> List[int]:
         """Samples a cover sequence with probability proportional to ``q``.
@@ -263,6 +299,35 @@ class ByteLM:
         z = logsumexp(lps)
         w = np.exp(np.array(lps) - z)
         return seqs[int(rng.choice(len(seqs), p=w / w.sum()))]
+
+
+def sample_bytes(
+    model,
+    prefix: bytes,
+    max_bytes: int = 64,
+    temperature: float = 1.0,
+    rng: Optional[np.random.Generator] = None,
+) -> bytes:
+    """Samples bytes after ``prefix`` from anything with
+    ``next_byte_logprobs(bytes) -> 257 log-probs`` (index 256 = end of
+    text) and ``prime_text(bytes)``. Temperature applies per byte."""
+    rng = rng or np.random.default_rng()
+    p = bytes(prefix)
+    out = bytearray()
+    for _ in range(max_bytes):
+        model.prime_text(p)
+        lp = np.asarray(model.next_byte_logprobs(p), dtype=np.float64)
+        if temperature == 0:
+            b = int(np.argmax(lp))
+        else:
+            z = lp / temperature
+            z = np.exp(z - z.max())
+            b = int(rng.choice(257, p=z / z.sum()))
+        if b == 256:
+            break
+        out.append(b)
+        p += bytes([b])
+    return bytes(out)
 
 
 def naive_conditional_logprob(model, tokenizer: Tokenizer, prompt_ids: Sequence[int], prompt: str, continuation: str) -> float:
