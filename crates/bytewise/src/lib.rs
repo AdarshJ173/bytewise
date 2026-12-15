@@ -14,6 +14,7 @@
 
 pub mod bpe;
 pub mod bytelevel;
+pub mod normalizer;
 pub mod regex;
 pub mod trie;
 pub mod unigram;
