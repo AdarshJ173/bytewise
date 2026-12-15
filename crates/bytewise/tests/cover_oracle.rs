@@ -259,6 +259,7 @@ fn run(
 ) -> Report {
     let tok = Tokenizer::from_json(cfg).unwrap_or_else(|e| panic!("{name}: {e}"));
     let cov = Coverer::new(&tok).unwrap();
+    let slow = Coverer::new(&tok).unwrap().reference();
     // prefix bytes -> (true leaves, shortest raw length reaching it)
     let mut truth: HashMap<Vec<u8>, (BTreeSet<Vec<TokenId>>, usize)> = HashMap::new();
     for s in all_strings(alphabet, max_len) {
@@ -295,6 +296,7 @@ fn run(
     for p in keys {
         let (want, shortest) = &truth[&p];
         let cover = cov.cover_normalized(&p).unwrap();
+        assert_eq!(cover, slow.cover_normalized(&p).unwrap(), "{name}: fast path differs");
         let got: BTreeSet<Vec<TokenId>> = cover.sequences().collect();
         for w in want {
             assert!(

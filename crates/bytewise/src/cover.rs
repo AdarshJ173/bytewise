@@ -40,7 +40,7 @@
 //! tokens.
 
 use crate::pretokenizer::PrefixSplit;
-use crate::tokenizer::Tokenizer;
+use crate::tokenizer::{Model, Tokenizer};
 use crate::TokenId;
 use std::collections::HashMap;
 
@@ -155,10 +155,17 @@ impl std::fmt::Display for CoverError {
 
 impl std::error::Error for CoverError {}
 
+/// Per-open-piece data shared by candidate checks.
+struct OpenCtx<'u> {
+    u: &'u [u8],
+    lattice: Option<crate::unigram::Lattice>,
+}
+
 /// Computes covers for one tokenizer.
 #[derive(Clone, Copy, Debug)]
 pub struct Coverer<'a> {
     tok: &'a Tokenizer,
+    reference: bool,
 }
 
 impl<'a> Coverer<'a> {
@@ -169,7 +176,14 @@ impl<'a> Coverer<'a> {
                 return Err(CoverError::Unsupported(format!("pretokenizer {p:?}")));
             }
         }
-        Ok(Self { tok })
+        Ok(Self { tok, reference: false })
+    }
+
+    /// Uses the slow reference checks (full re-encoding of every candidate)
+    /// instead of the model-specific fast paths. For testing.
+    pub fn reference(mut self) -> Self {
+        self.reference = true;
+        self
     }
 
     /// The tokenizer.
@@ -179,6 +193,45 @@ impl<'a> Coverer<'a> {
 
     fn encode_pc(&self, piece: &[u8]) -> Vec<TokenId> {
         self.tok.model().encode_piece_prefix_closed(piece)
+    }
+
+    /// Whether `E(text · surface(t)) == base · [t]`, where `base = E(text)`.
+    /// `buf` holds `text · surface(t)`.
+    fn extends(&self, ctx: &OpenCtx, i: usize, base: &[TokenId], t: TokenId, buf: &[u8]) -> bool {
+        if !self.reference {
+            match self.tok.model() {
+                // BPE canonicality is local: a sequence is canonical iff each
+                // token is, and each adjacent pair is.
+                // Byte-fallback tokens depend on the whole character, not
+                // just the neighboring token.
+                Model::Bpe(m)
+                    if !self.tok.vocab().is_byte_fallback(t)
+                        && !base.last().is_some_and(|&p| self.tok.vocab().is_byte_fallback(p)) =>
+                {
+                    let v = self.tok.vocab();
+                    let st = v.surface(t);
+                    return match base.last() {
+                        None => m.encode_piece_merges(st) == [t],
+                        Some(&p) => {
+                            let mut pair = v.surface(p).to_vec();
+                            pair.extend_from_slice(st);
+                            m.encode_piece_merges(&pair) == [p, t]
+                        }
+                    };
+                }
+                Model::Bpe(_) => {}
+                Model::Unigram(m) => {
+                    if let Some(lat) = &ctx.lattice {
+                        let ext = &buf[i..];
+                        if let Some(ok) = m.extends_with(ctx.u, lat, i, ext, t) {
+                            return ok;
+                        }
+                    }
+                }
+            }
+        }
+        let enc = self.encode_pc(buf);
+        enc.len() == base.len() + 1 && enc[..base.len()] == base[..] && enc[base.len()] == t
     }
 
     /// Whether the open piece of `h` can extend to contain `tail` (bytes
@@ -231,6 +284,13 @@ impl<'a> Coverer<'a> {
         out: &mut HashMap<Vec<TokenId>, Vec<TokenId>>,
     ) {
         let u = &prefix[h.open..];
+        let ctx = OpenCtx {
+            u,
+            lattice: match self.tok.model() {
+                Model::Unigram(m) if !self.reference => Some(m.lattice_of(u)),
+                _ => None,
+            },
+        };
         let vocab = self.tok.vocab();
         let lo = u.len().saturating_sub(vocab.max_surface_len());
         let mut buf = Vec::with_capacity(u.len() + vocab.max_surface_len());
@@ -244,12 +304,7 @@ impl<'a> Coverer<'a> {
                 buf.clear();
                 buf.extend_from_slice(&u[..i]);
                 buf.extend_from_slice(vocab.surface(t));
-                let enc = self.encode_pc(&buf);
-                if enc.len() == base.len() + 1
-                    && enc[..base.len()] == base[..]
-                    && enc[base.len()] == t
-                    && self.piece_can_hold(prefix, h, &buf)
-                {
+                if self.extends(&ctx, i, &base, t, &buf) && self.piece_can_hold(prefix, h, &buf) {
                     next.push(t);
                 }
             });
