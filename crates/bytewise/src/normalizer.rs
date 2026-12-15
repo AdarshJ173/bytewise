@@ -37,6 +37,8 @@ pub enum Normalizer {
     Nfkd,
     /// Lowercase.
     Lowercase,
+    /// Remove combining marks (usually after NFD/NFKD).
+    StripAccents,
     /// Strip whitespace on the left and/or right.
     Strip {
         /// Strip leading whitespace.
@@ -95,6 +97,10 @@ impl Normalizer {
             Normalizer::Nfkc => s.nfkc().collect(),
             Normalizer::Nfkd => s.nfkd().collect(),
             Normalizer::Lowercase => s.to_lowercase(),
+            Normalizer::StripAccents => s
+                .chars()
+                .filter(|&c| !unicode_normalization::char::is_combining_mark(c))
+                .collect(),
             Normalizer::Strip { left, right } => {
                 let mut t = s;
                 if *left {
@@ -147,6 +153,7 @@ impl Normalizer {
             "NFKC" => Normalizer::Nfkc,
             "NFKD" => Normalizer::Nfkd,
             "Lowercase" => Normalizer::Lowercase,
+            "StripAccents" => Normalizer::StripAccents,
             "Strip" => Normalizer::Strip {
                 left: v["strip_left"].as_bool().unwrap_or(true),
                 right: v["strip_right"].as_bool().unwrap_or(true),
