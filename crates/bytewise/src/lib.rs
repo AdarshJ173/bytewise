@@ -17,6 +17,7 @@ pub mod bytelevel;
 pub mod normalizer;
 pub mod pretokenizer;
 pub mod regex;
+pub mod tokenizer;
 pub mod trie;
 pub mod unigram;
 pub mod vocab;

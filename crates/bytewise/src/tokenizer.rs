@@ -1,0 +1,301 @@
+//! A tokenizer pipeline loaded from a HuggingFace `tokenizer.json`:
+//! normalizer -> pretokenizer (transform + split) -> model (BPE or Unigram).
+//!
+//! Everything downstream works in the *normalized space*: the string produced
+//! by the normalizer and the pretokenizer's transforms. Token surfaces
+//! ([`Vocab`]) are byte strings in that space, so the concatenated surfaces of
+//! `encode(text)` always equal `normalize(text)`.
+
+use crate::bpe::{Bpe, BpeOptions};
+use crate::normalizer::Normalizer;
+use crate::pretokenizer::PreTokenizer;
+use crate::unigram::Unigram;
+use crate::vocab::{SurfaceKind, Vocab};
+use crate::TokenId;
+use std::collections::HashMap;
+use std::ops::Range;
+
+/// The segmentation model.
+#[derive(Clone, Debug)]
+pub enum Model {
+    /// Byte-pair encoding.
+    Bpe(Bpe),
+    /// Unigram language model.
+    Unigram(Unigram),
+}
+
+impl Model {
+    /// Encodes one piece of normalized text.
+    pub fn encode_piece(&self, piece: &[u8]) -> Vec<TokenId> {
+        match self {
+            Model::Bpe(m) => m.encode_piece(piece),
+            Model::Unigram(m) => m.encode_piece(piece),
+        }
+    }
+}
+
+/// A complete tokenizer.
+#[derive(Clone, Debug)]
+pub struct Tokenizer {
+    normalizer: Option<Normalizer>,
+    pretokenizer: Option<PreTokenizer>,
+    model: Model,
+    vocab: Vocab,
+    bos: Option<TokenId>,
+    eos: Option<TokenId>,
+}
+
+/// Errors when loading a tokenizer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LoadError(pub String);
+
+impl std::fmt::Display for LoadError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "tokenizer load error: {}", self.0)
+    }
+}
+
+impl std::error::Error for LoadError {}
+
+impl From<String> for LoadError {
+    fn from(s: String) -> Self {
+        LoadError(s)
+    }
+}
+
+impl From<&str> for LoadError {
+    fn from(s: &str) -> Self {
+        LoadError(s.to_string())
+    }
+}
+
+fn contains_byte_level(p: &Option<PreTokenizer>) -> bool {
+    fn rec(p: &PreTokenizer) -> bool {
+        match p {
+            PreTokenizer::ByteLevel { .. } => true,
+            PreTokenizer::Sequence(v) => v.iter().any(rec),
+            _ => false,
+        }
+    }
+    p.as_ref().is_some_and(rec)
+}
+
+fn parse_merges(v: &serde_json::Value) -> Result<Vec<(String, String)>, LoadError> {
+    let arr = v.as_array().ok_or("BPE model without merges")?;
+    arr.iter()
+        .map(|m| {
+            if let Some(s) = m.as_str() {
+                let (a, b) = s.split_once(' ').ok_or_else(|| format!("bad merge {s:?}"))?;
+                Ok((a.to_string(), b.to_string()))
+            } else if let Some(pair) = m.as_array() {
+                match (pair.first().and_then(|x| x.as_str()), pair.get(1).and_then(|x| x.as_str())) {
+                    (Some(a), Some(b)) => Ok((a.to_string(), b.to_string())),
+                    _ => Err(LoadError(format!("bad merge {m}"))),
+                }
+            } else {
+                Err(LoadError(format!("bad merge {m}")))
+            }
+        })
+        .collect()
+}
+
+impl Tokenizer {
+    /// Loads from the text of a `tokenizer.json`.
+    pub fn from_json_str(src: &str) -> Result<Self, LoadError> {
+        let v: serde_json::Value = serde_json::from_str(src).map_err(|e| e.to_string())?;
+        Self::from_json(&v)
+    }
+
+    /// Loads from a `tokenizer.json` file.
+    pub fn from_file(path: impl AsRef<std::path::Path>) -> Result<Self, LoadError> {
+        let s = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
+        Self::from_json_str(&s)
+    }
+
+    /// Loads from a parsed `tokenizer.json`.
+    pub fn from_json(v: &serde_json::Value) -> Result<Self, LoadError> {
+        let normalizer = Normalizer::from_json(&v["normalizer"])?;
+        let pretokenizer = PreTokenizer::from_json(&v["pre_tokenizer"])?;
+        let m = &v["model"];
+        let ty = m["type"].as_str().ok_or("model without type")?;
+
+        // Token strings by id, including added tokens.
+        let mut strings: Vec<Option<String>> = Vec::new();
+        let put = |id: usize, s: String, strings: &mut Vec<Option<String>>| {
+            if strings.len() <= id {
+                strings.resize(id + 1, None);
+            }
+            strings[id] = Some(s);
+        };
+        let mut model_vocab: HashMap<String, TokenId> = HashMap::new();
+        let model = match ty {
+            "BPE" => {
+                let vocab = m["vocab"].as_object().ok_or("BPE vocab is not an object")?;
+                for (s, id) in vocab {
+                    let id = id.as_u64().ok_or("bad id")? as usize;
+                    put(id, s.clone(), &mut strings);
+                    model_vocab.insert(s.clone(), id as TokenId);
+                }
+                let merges = parse_merges(&m["merges"])?;
+                let opts = BpeOptions {
+                    byte_level: contains_byte_level(&pretokenizer),
+                    byte_fallback: m["byte_fallback"].as_bool().unwrap_or(false),
+                    unk_token: m["unk_token"].as_str().map(str::to_string),
+                    fuse_unk: m["fuse_unk"].as_bool().unwrap_or(false),
+                    ignore_merges: m["ignore_merges"].as_bool().unwrap_or(false),
+                };
+                if m["continuing_subword_prefix"].as_str().is_some_and(|s| !s.is_empty())
+                    || m["end_of_word_suffix"].as_str().is_some_and(|s| !s.is_empty())
+                {
+                    return Err("BPE with subword prefixes/suffixes is not supported".into());
+                }
+                Model::Bpe(Bpe::new(model_vocab.clone(), &merges, opts).map_err(|e| e.0)?)
+            }
+            "Unigram" => {
+                let arr = m["vocab"].as_array().ok_or("Unigram vocab is not an array")?;
+                let mut pieces = Vec::with_capacity(arr.len());
+                for (i, e) in arr.iter().enumerate() {
+                    let p = e[0].as_str().ok_or("bad unigram piece")?.to_string();
+                    let s = e[1].as_f64().ok_or("bad unigram score")?;
+                    put(i, p.clone(), &mut strings);
+                    pieces.push((p, s));
+                }
+                let unk = m["unk_id"].as_u64().map(|x| x as TokenId);
+                Model::Unigram(Unigram::new(pieces, unk, m["byte_fallback"].as_bool().unwrap_or(false)))
+            }
+            other => return Err(LoadError(format!("unsupported model type {other}"))),
+        };
+
+        let mut special_ids = Vec::new();
+        if let Some(added) = v["added_tokens"].as_array() {
+            for a in added {
+                let id = a["id"].as_u64().ok_or("added token without id")? as usize;
+                let content = a["content"].as_str().ok_or("added token without content")?;
+                if strings.get(id).and_then(|x| x.as_ref()).is_none() {
+                    put(id, content.to_string(), &mut strings);
+                }
+                if a["special"].as_bool().unwrap_or(false) {
+                    special_ids.push(id);
+                }
+            }
+        }
+        let n = strings.len();
+        let strings: Vec<String> = strings.into_iter().map(|s| s.unwrap_or_default()).collect();
+        let mut special = vec![false; n];
+        for id in special_ids {
+            special[id] = true;
+        }
+        // Unknown tokens never cover text exactly.
+        if let Model::Unigram(_) = &model {
+            if let Some(u) = m["unk_id"].as_u64() {
+                special[u as usize] = true;
+            }
+        }
+        if let Some(u) = m["unk_token"].as_str() {
+            if let Some(i) = strings.iter().position(|s| s == u) {
+                special[i] = true;
+            }
+        }
+        let kind = if matches!(model, Model::Bpe(ref b) if b.is_byte_level()) {
+            SurfaceKind::ByteLevel
+        } else {
+            SurfaceKind::Utf8
+        };
+        let vocab = Vocab::new(strings, special, kind);
+
+        // BOS/EOS from a TemplateProcessing post-processor.
+        let mut bos = None;
+        let mut eos = None;
+        let pp = &v["post_processor"];
+        let template = if pp["type"] == "TemplateProcessing" {
+            Some(pp)
+        } else if pp["type"] == "Sequence" {
+            pp["processors"].as_array().and_then(|a| a.iter().find(|p| p["type"] == "TemplateProcessing"))
+        } else {
+            None
+        };
+        if let Some(t) = template {
+            if let Some(single) = t["single"].as_array() {
+                let names: Vec<(usize, &str)> = single
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(i, x)| x["SpecialToken"]["id"].as_str().map(|s| (i, s)))
+                    .collect();
+                let seq_pos = single.iter().position(|x| x.get("Sequence").is_some());
+                for (i, name) in names {
+                    let id = vocab.id_of(name);
+                    match seq_pos {
+                        Some(p) if i < p => bos = id,
+                        Some(_) => eos = id,
+                        None => {}
+                    }
+                }
+            }
+        }
+        Ok(Self { normalizer, pretokenizer, model, vocab, bos, eos })
+    }
+
+    /// The vocabulary.
+    pub fn vocab(&self) -> &Vocab {
+        &self.vocab
+    }
+
+    /// The segmentation model.
+    pub fn model(&self) -> &Model {
+        &self.model
+    }
+
+    /// The pretokenizer, if any.
+    pub fn pretokenizer(&self) -> Option<&PreTokenizer> {
+        self.pretokenizer.as_ref()
+    }
+
+    /// The normalizer, if any.
+    pub fn normalizer(&self) -> Option<&Normalizer> {
+        self.normalizer.as_ref()
+    }
+
+    /// Token prepended by the post-processor (e.g. `<s>`), if any.
+    pub fn bos(&self) -> Option<TokenId> {
+        self.bos
+    }
+
+    /// Token appended by the post-processor, if any.
+    pub fn eos(&self) -> Option<TokenId> {
+        self.eos
+    }
+
+    /// Maps raw text into the normalized space.
+    pub fn normalize(&self, text: &str) -> String {
+        let n = match &self.normalizer {
+            Some(n) => n.apply(text),
+            None => text.to_string(),
+        };
+        match &self.pretokenizer {
+            Some(p) => p.transform(&n),
+            None => n,
+        }
+    }
+
+    /// Piece boundaries of normalized text.
+    pub fn pieces(&self, normalized: &str) -> Vec<Range<usize>> {
+        match &self.pretokenizer {
+            Some(p) => p.split(normalized),
+            None => vec![0..normalized.len()],
+        }
+    }
+
+    /// Encodes normalized text (no special tokens).
+    pub fn encode_normalized(&self, normalized: &str) -> Vec<TokenId> {
+        let mut out = Vec::new();
+        for r in self.pieces(normalized) {
+            out.extend(self.model.encode_piece(&normalized.as_bytes()[r]));
+        }
+        out
+    }
+
+    /// Encodes raw text (no special tokens).
+    pub fn encode(&self, text: &str) -> Vec<TokenId> {
+        self.encode_normalized(&self.normalize(text))
+    }
+}
