@@ -1,0 +1,12 @@
+[package]
+name = "bytewise"
+description = "Exact byte-level language modeling for any tokenizer (BPE, SentencePiece, Unigram)."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+
+[dev-dependencies]
