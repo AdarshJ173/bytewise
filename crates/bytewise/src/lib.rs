@@ -13,6 +13,7 @@
 #![warn(missing_docs)]
 
 pub mod bytelevel;
+pub mod regex;
 pub mod trie;
 
 /// Identifier of a token in a tokenizer vocabulary.
