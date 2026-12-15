@@ -12,6 +12,7 @@
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
 
+pub mod bytelevel;
 pub mod trie;
 
 /// Identifier of a token in a tokenizer vocabulary.
