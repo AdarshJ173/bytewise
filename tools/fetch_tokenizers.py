@@ -21,6 +21,16 @@ HUB = {
     "bloom": "bigscience/bloom-560m",
     "qwen25": "Qwen/Qwen2.5-0.5B",
     "smollm2": "HuggingFaceTB/SmolLM2-135M",
+    "pythia": "EleutherAI/pythia-160m",
+    "olmo2": "allenai/OLMo-2-0425-1B",
+    "starcoder2": "bigcode/starcoder2-3b",
+    "deepseek_coder": "deepseek-ai/deepseek-coder-1.3b-base",
+    "granite3": "ibm-granite/granite-3.0-2b-base",
+    "phi2": "microsoft/phi-2",
+    "phi3": "microsoft/Phi-3-mini-4k-instruct",
+    "mistral": "mistralai/Mistral-7B-v0.1",
+    "stablelm2": "stabilityai/stablelm-2-1_6b",
+    "falcon": "tiiuae/falcon-7b",
 }
 SPM = {
     "unigram_t5fixture": ("T5Tokenizer", "tests/fixtures/test_sentencepiece.model"),
