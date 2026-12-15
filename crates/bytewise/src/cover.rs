@@ -182,7 +182,17 @@ struct Cache {
     /// (signature string, partial, piece structure) -> can the open piece
     /// hold the string.
     hold: FxHashMap<(Vec<u32>, bool, Vec<usize>), bool>,
+    /// Unigram: does a piece equal to the token's surface encode as the
+    /// token alone? The open-piece check at offset 0 depends on nothing else.
+    alone: FxHashMap<TokenId, bool>,
+    /// Token -> interned signature of its surface; `SIG_UNSET` until
+    /// computed, `SIG_NONE` if the surface is not valid UTF-8.
+    tok_sig: Vec<u32>,
+    tok_sig_ids: FxHashMap<Vec<u32>, u32>,
 }
+
+const SIG_UNSET: u32 = u32::MAX;
+const SIG_NONE: u32 = u32::MAX - 1;
 
 const NONE: TokenId = TokenId::MAX;
 
@@ -248,6 +258,14 @@ impl<'a> Coverer<'a> {
                     return ok;
                 }
                 Model::Bpe(_) => {}
+                Model::Unigram(m) if i == 0 => {
+                    if let Some(&ok) = self.cache.borrow().alone.get(&t) {
+                        return ok;
+                    }
+                    let ok = self.encode_pc(buf) == [t];
+                    self.cache.borrow_mut().alone.insert(t, ok);
+                    return ok;
+                }
                 Model::Unigram(m) => {
                     if let Some(lat) = &ctx.lattice {
                         let ext = &buf[i..];
@@ -342,6 +360,60 @@ impl<'a> Coverer<'a> {
         ok
     }
 
+    /// Interned pretokenizer signature of a token's surface, or `None` if
+    /// the surface is not valid UTF-8 (or there is no pretokenizer).
+    fn token_sig(&self, t: TokenId) -> Option<u32> {
+        let pre = self.tok.pretokenizer()?;
+        {
+            let c = self.cache.borrow();
+            match c.tok_sig.get(t as usize) {
+                Some(&SIG_NONE) => return None,
+                Some(&SIG_UNSET) | None => {}
+                Some(&id) => return Some(id),
+            }
+        }
+        let id = match std::str::from_utf8(self.tok.vocab().surface(t)) {
+            Ok(s) => {
+                let sig = self.signature(pre, s);
+                let mut c = self.cache.borrow_mut();
+                let n = c.tok_sig_ids.len() as u32;
+                *c.tok_sig_ids.entry(sig).or_insert(n)
+            }
+            Err(_) => SIG_NONE,
+        };
+        let mut c = self.cache.borrow_mut();
+        let n = self.tok.vocab().len();
+        if c.tok_sig.len() < n {
+            c.tok_sig.resize(n, SIG_UNSET);
+        }
+        c.tok_sig[t as usize] = id;
+        (id != SIG_NONE).then_some(id)
+    }
+
+    /// [`Self::piece_can_hold`] for `tail = u[..i] · surface(t)`, memoized
+    /// in `local` on `(i, signature of t)`: with the text before the token
+    /// fixed and valid UTF-8, the answer depends only on the token's
+    /// character signatures.
+    #[allow(clippy::too_many_arguments)]
+    fn token_can_hold(
+        &self,
+        prefix: &[u8],
+        h: &PrefixSplit,
+        i: usize,
+        head_valid: bool,
+        t: TokenId,
+        tail: &[u8],
+        local: &mut FxHashMap<(usize, u32), bool>,
+    ) -> bool {
+        let sig = if head_valid { self.token_sig(t) } else { None };
+        match sig {
+            Some(sig) => *local
+                .entry((i, sig))
+                .or_insert_with(|| self.piece_can_hold(prefix, h, tail)),
+            None => self.piece_can_hold(prefix, h, tail),
+        }
+    }
+
     /// Adds the cover of the open piece of `h` to `out`, as (tokens before
     /// the last, last token) pairs; the tokens before are relative to the
     /// start of the open piece. Returns whether the open piece is empty.
@@ -368,11 +440,14 @@ impl<'a> Coverer<'a> {
         let lo = u.len().saturating_sub(vocab.max_surface_len());
         let mut buf = Vec::with_capacity(u.len() + vocab.max_surface_len());
         let hi = if beyond { u.len() + 1 } else { u.len() };
+        let mut local = FxHashMap::default();
+        let head_valid = |i: usize| std::str::from_utf8(&prefix[h.anchor..h.open + i]).is_ok();
         for i in lo..hi {
             let base = self.encode_pc(&u[..i]);
             if i > 0 && base.is_empty() {
                 continue;
             }
+            let valid = head_valid(i);
             let mut next = Vec::new();
             vocab.trie().extensions_of(&u[i..], |t, len| {
                 if beyond && i + len == u.len() {
@@ -381,7 +456,9 @@ impl<'a> Coverer<'a> {
                 buf.clear();
                 buf.extend_from_slice(&u[..i]);
                 buf.extend_from_slice(vocab.surface(t));
-                if self.extends(&ctx, i, &base, t, &buf) && self.piece_can_hold(prefix, h, &buf) {
+                if self.extends(&ctx, i, &base, t, &buf)
+                    && self.token_can_hold(prefix, h, i, valid, t, &buf, &mut local)
+                {
                     next.push(t);
                 }
             });
@@ -392,8 +469,11 @@ impl<'a> Coverer<'a> {
         if self.tok.model().whole_piece_shortcut() {
             // The whole (continued) piece may be a single vocabulary entry.
             let mut next = Vec::new();
+            let valid = head_valid(0);
             vocab.trie().extensions_of(u, |t, len| {
-                if !(beyond && len == u.len()) && self.piece_can_hold(prefix, h, vocab.surface(t)) {
+                if !(beyond && len == u.len())
+                    && self.token_can_hold(prefix, h, 0, valid, t, vocab.surface(t), &mut local)
+                {
                     next.push(t);
                 }
             });
