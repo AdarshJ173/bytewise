@@ -134,6 +134,16 @@ impl<'t, M: TokenLm> ByteLm<'t, M> {
         &self.lm
     }
 
+    /// The memoizing model wrapper, mutably.
+    pub fn lm_mut(&mut self) -> &mut CachedLm<M> {
+        &mut self.lm
+    }
+
+    /// The token context every sequence starts from.
+    pub fn prompt(&self) -> &[TokenId] {
+        &self.prompt
+    }
+
     /// The cover engine.
     pub fn coverer(&self) -> &Coverer<'t> {
         &self.cov
@@ -188,6 +198,56 @@ impl<'t, M: TokenLm> ByteLm<'t, M> {
         let ctx = self.with_prompt(&ids);
         let lp = self.lm.seq_logprob(&ctx, self.prompt.len());
         Ok(lp + self.lm.next_logprobs(&ctx)[eos as usize] as f64)
+    }
+
+    /// The sequences of `cover` with their log-probabilities `log q(t)`.
+    pub fn leaf_logprobs(&mut self, cover: &Cover) -> Vec<(Vec<TokenId>, f64)> {
+        let mut out = Vec::with_capacity(cover.len());
+        if cover.empty {
+            out.push((Vec::new(), 0.0));
+        }
+        let k = self.prompt.len();
+        for b in &cover.branches {
+            let ctx = self.with_prompt(&b.context);
+            let lp_ctx = self.lm.seq_logprob(&ctx, k);
+            if lp_ctx == f64::NEG_INFINITY {
+                continue;
+            }
+            let next = self.lm.next_logprobs(&ctx);
+            for &t in &b.next {
+                let mut seq = b.context.clone();
+                seq.push(t);
+                out.push((seq, lp_ctx + next[t as usize] as f64));
+            }
+        }
+        out
+    }
+
+    /// Samples where token-level generation should resume for text that must
+    /// start with `prefix`: a sequence of the cover, drawn with probability
+    /// proportional to `q`. Continuing it with ordinary token sampling from
+    /// `q` yields exact samples of `q` conditioned on the text starting with
+    /// `prefix`, with no prompt-boundary artifacts. `u` is a uniform draw in
+    /// `[0, 1)`. Returns the tokens (without the model prompt) and the
+    /// posterior probability of the chosen sequence.
+    pub fn heal(&mut self, prefix: &[u8], u: f64) -> Result<(Vec<TokenId>, f64), CoverError> {
+        let cover = self.cov.cover_normalized(prefix)?;
+        let leaves = self.leaf_logprobs(&cover);
+        let z = logsumexp(leaves.iter().map(|l| l.1));
+        let mut acc = 0.0;
+        let mut last = None;
+        for (seq, lp) in leaves {
+            let p = (lp - z).exp();
+            acc += p;
+            if u < acc {
+                return Ok((seq, p));
+            }
+            last = Some((seq, p));
+        }
+        // Rounding: fall back to the last sequence with mass.
+        last.ok_or(CoverError::Unsupported(
+            "prefix has probability zero".into(),
+        ))
     }
 
     /// Log-probabilities of each next byte after `prefix` (index 0..=255),
