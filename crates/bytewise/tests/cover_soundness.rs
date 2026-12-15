@@ -95,6 +95,76 @@ fn unigram_spiece30k() {
     check("unigram_spiece30k", 12, 400);
 }
 
+#[test]
+fn xglm() {
+    check("xglm", 6, 300);
+}
+
+#[test]
+fn qwen25() {
+    check("qwen25", 6, 300);
+}
+
+#[test]
+fn bloom() {
+    check("bloom", 6, 300);
+}
+
+#[test]
+fn smollm2() {
+    check("smollm2", 6, 300);
+}
+
+#[test]
+fn pythia() {
+    check("pythia", 6, 300);
+}
+
+#[test]
+fn olmo2() {
+    check("olmo2", 6, 300);
+}
+
+#[test]
+fn starcoder2() {
+    check("starcoder2", 6, 300);
+}
+
+#[test]
+fn deepseek_coder() {
+    check("deepseek_coder", 6, 300);
+}
+
+#[test]
+fn granite3() {
+    check("granite3", 6, 300);
+}
+
+#[test]
+fn phi2() {
+    check("phi2", 6, 300);
+}
+
+#[test]
+fn phi3() {
+    check("phi3", 6, 300);
+}
+
+#[test]
+fn mistral() {
+    check("mistral", 6, 300);
+}
+
+#[test]
+fn stablelm2() {
+    check("stablelm2", 6, 300);
+}
+
+#[test]
+fn falcon() {
+    check("falcon", 6, 300);
+}
+
 /// The model-specific fast paths give the same covers as full re-encoding.
 fn fast_matches_reference(name: &str, texts: usize, per_text: usize) {
     let Some(tok) = common::load(name) else {
@@ -126,5 +196,27 @@ fn fast_matches_reference(name: &str, texts: usize, per_text: usize) {
 fn fast_paths_agree() {
     for name in common::REAL {
         fast_matches_reference(name, 60, 3);
+    }
+}
+
+/// BLOOM has no token for the byte 0x0B, so no text containing it can be
+/// generated: its prefixes have empty covers, and the next-byte cover never
+/// offers it.
+#[test]
+fn unproducible_bytes_have_empty_covers() {
+    let Some(tok) = common::load("bloom") else {
+        return;
+    };
+    let cov = Coverer::new(&tok).unwrap();
+    assert!(!tok.model().represents_byte(0x0B));
+    let c = cov.cover_normalized(b"a\x0Bb").unwrap();
+    assert!(c.is_empty() && !c.empty);
+    let next = cov.cover_next_bytes(b"a").unwrap();
+    let v = tok.vocab();
+    for b in &next.branches {
+        let start: usize = b.context.iter().map(|&t| v.surface(t).len()).sum();
+        for &t in &b.next {
+            assert_ne!(v.surface(t)[1 - start], 0x0B);
+        }
     }
 }
