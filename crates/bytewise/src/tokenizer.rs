@@ -33,6 +33,22 @@ impl Model {
             Model::Unigram(m) => m.encode_piece(piece),
         }
     }
+
+    /// A prefix-closed encoding of one piece, which agrees with
+    /// [`Model::encode_piece`] except for whole-piece vocabulary shortcuts
+    /// (BPE `ignore_merges`).
+    pub fn encode_piece_prefix_closed(&self, piece: &[u8]) -> Vec<TokenId> {
+        match self {
+            Model::Bpe(m) => m.encode_piece_merges(piece),
+            Model::Unigram(m) => m.encode_piece(piece),
+        }
+    }
+
+    /// Whether a piece that is a vocabulary entry is always encoded as that
+    /// single token.
+    pub fn whole_piece_shortcut(&self) -> bool {
+        matches!(self, Model::Bpe(m) if m.ignores_merges())
+    }
 }
 
 /// A complete tokenizer.
