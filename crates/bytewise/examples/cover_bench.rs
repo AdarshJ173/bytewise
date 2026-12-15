@@ -19,10 +19,27 @@ fn main() {
         .expect("usage: cover_bench TOKENIZER_JSON");
     let tok = Tokenizer::from_file(&path).unwrap();
     let cov = Coverer::new(&tok).unwrap();
+    if let Ok(p) = std::env::var("BENCH_PREFIX") {
+        let p = p.replace("\\n", "\n");
+        for k in 0..3 {
+            let t = Instant::now();
+            let c = cov.cover_normalized(p.as_bytes()).unwrap();
+            println!(
+                "run {k}: {:.1} ms, {} branches, {} leaves",
+                1e3 * t.elapsed().as_secs_f64(),
+                c.branches.len(),
+                c.len()
+            );
+        }
+        return;
+    }
     let (mut n, mut leaves, mut branches) = (0usize, 0usize, 0usize);
     let mut worst = (0.0f64, String::new());
     let t0 = Instant::now();
-    for text in TEXTS {
+    let limit: usize = std::env::args()
+        .nth(2)
+        .map_or(TEXTS.len(), |s| s.parse().unwrap());
+    for text in &TEXTS[..limit] {
         let segs = tok.segments(text);
         let [NormSegment::Text(norm)] = &segs[..] else {
             continue;
