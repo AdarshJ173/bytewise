@@ -94,3 +94,37 @@ fn unigram_t5fixture() {
 fn unigram_spiece30k() {
     check("unigram_spiece30k", 12, 400);
 }
+
+/// The model-specific fast paths give the same covers as full re-encoding.
+fn fast_matches_reference(name: &str, texts: usize, per_text: usize) {
+    let Some(tok) = common::load(name) else {
+        return;
+    };
+    let fast = Coverer::new(&tok).unwrap();
+    let slow = Coverer::new(&tok).unwrap().reference();
+    let mut n = 0;
+    for (ti, text) in common::texts().iter().enumerate().step_by(7).take(texts) {
+        let segs = tok.segments(text);
+        let [NormSegment::Text(norm)] = &segs[..] else {
+            continue;
+        };
+        for p in positions(norm.len().min(160), ti, per_text) {
+            let prefix = &norm.as_bytes()[..p];
+            assert_eq!(
+                fast.cover_normalized(prefix).unwrap(),
+                slow.cover_normalized(prefix).unwrap(),
+                "{name}: prefix {:?}",
+                String::from_utf8_lossy(prefix)
+            );
+            n += 1;
+        }
+    }
+    eprintln!("{name}: fast path agrees on {n} prefixes");
+}
+
+#[test]
+fn fast_paths_agree() {
+    for name in common::REAL {
+        fast_matches_reference(name, 60, 3);
+    }
+}
