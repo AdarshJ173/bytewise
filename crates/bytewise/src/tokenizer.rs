@@ -26,6 +26,15 @@ pub enum Model {
 }
 
 impl Model {
+    /// Whether the model can produce the byte `b` at all. Byte-level BPE
+    /// vocabularies may lack base tokens for bytes absent from training data.
+    pub fn represents_byte(&self, b: u8) -> bool {
+        match self {
+            Model::Bpe(m) => m.represents_byte(b),
+            Model::Unigram(_) => true,
+        }
+    }
+
     /// Encodes one piece of normalized text.
     pub fn encode_piece(&self, piece: &[u8]) -> Vec<TokenId> {
         match self {

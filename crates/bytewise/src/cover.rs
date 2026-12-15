@@ -440,6 +440,11 @@ impl<'a> Coverer<'a> {
             }
             Err(_) => return Err(CoverError::InvalidUtf8),
         };
+        // No token sequence decodes to a string holding a byte the model
+        // cannot produce, so such a prefix has an empty cover (probability 0).
+        if !prefix.iter().all(|&b| self.tok.model().represents_byte(b)) {
+            return Ok(Cover::from_branches(HashMap::new()));
+        }
         // Strings that continue past the prefix...
         let splits = match self.tok.pretokenizer() {
             Some(p) => p.split_prefix_continuing(complete),
