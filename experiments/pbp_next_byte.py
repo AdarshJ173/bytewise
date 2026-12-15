@@ -85,8 +85,13 @@ def main() -> None:
     ap.add_argument("--n", type=int, default=50, help="sentences")
     ap.add_argument("--cuts", type=int, default=3, help="cuts per sentence")
     ap.add_argument("--seed", type=int, default=0)
+    ap.add_argument(
+        "--threads", type=int, default=None, help="torch threads; use 1 when running several jobs at once"
+    )
     ap.add_argument("--out", default=None)
     args = ap.parse_args()
+    if args.threads:
+        torch.set_num_threads(args.threads)
 
     rng = random.Random(args.seed)
     tok = bytewise.Tokenizer.from_file(args.tokenizer)
