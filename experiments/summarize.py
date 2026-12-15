@@ -12,6 +12,7 @@ Usage:
 from __future__ import annotations
 
 import json
+import math
 import sys
 from pathlib import Path
 
@@ -26,9 +27,14 @@ def cell(s: dict, kind: str, metric: str) -> str:
 def main() -> None:
     root = Path(sys.argv[1] if len(sys.argv) > 1 else Path(__file__).parent / "results")
     rows = []
+    cuts = {}
     for f in sorted(root.glob("*.jsonl")):
-        head = json.loads(f.open().readline())
+        lines = f.read_text().splitlines()
+        head = json.loads(lines[0])
+        if "all" not in head:
+            continue  # not a next-byte result file
         rows.append(head)
+        cuts[(head["model"], head["lang"])] = [json.loads(l) for l in lines[1:]]
     kinds = ["naive", "healed", "exact"]
     print("# Next-byte prediction at prompt boundaries\n")
     print(
@@ -53,6 +59,25 @@ def main() -> None:
             vals += [cell(s, k, "acc") for k in kinds]
             print("| " + " | ".join(vals) + " |")
         print()
+    print("## Mid-token cuts by divergence\n")
+    print(
+        "*Divergence* counts the prompt's tokens that are not a prefix of the "
+        "text's own encoding. Token healing backs off one token, so it can "
+        "only repair a divergence of 1.\n"
+    )
+    print("| model | lang | divergence | n | naive bits | healed bits | exact bits |")
+    print("|---|---|---|---|---|---|---|")
+    for r in rows:
+        cs = [c for c in cuts[(r["model"], r["lang"])] if not c["at_token_boundary"] and "diverge" in c]
+        for d in sorted({min(c["diverge"], 2) for c in cs}):
+            g = [c for c in cs if min(c["diverge"], 2) == d]
+            bits = lambda k: sum(-math.log2(max(c[k], 1e-12)) for c in g) / len(g)
+            label = "1" if d == 1 else "≥2" if d == 2 else str(d)
+            print(
+                f"| {r['model'].split('/')[-1]} | {r['lang']} | {label} | {len(g)} | "
+                f"{bits('naive_p'):.2f} | {bits('healed_p'):.2f} | {bits('exact_p'):.2f} |"
+            )
+    print()
 
 
 if __name__ == "__main__":
