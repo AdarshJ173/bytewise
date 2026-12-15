@@ -43,6 +43,9 @@ SentencePiece Unigram, real multi-stage pretokenizers, or byte fallback.
   boundary, information an application with an arbitrary prompt does not
   have.
 * Token healing (back off one token) recovers much of the loss but not all:
-  2.4 bits vs 1.3 exact on 20 English mid-token cuts. One token of backoff
-  misses canonical encodings whose last token starts before the prompt's
-  last token does; how often that is the cause is still to be measured.
+  2.2 bits vs 1.4 exact on 130 English mid-token cuts (GPT-2), 3.1 vs 2.8
+  on German. The gap is in cuts where the retokenized prompt diverges from
+  the text's own encoding by two or more tokens, which one token of backoff
+  cannot repair: 21% of English mid-token cuts, where healing gives 2.9 bits
+  and exact covers 0.5. With a divergence of one token, healing is close to
+  exact (2.0 vs 1.7 English, 3.05 vs 3.02 German).
