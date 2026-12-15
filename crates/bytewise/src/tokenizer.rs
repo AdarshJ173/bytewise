@@ -6,6 +6,7 @@
 //! ([`Vocab`]) are byte strings in that space, so the concatenated surfaces of
 //! `encode(text)` always equal `normalize(text)`.
 
+use crate::added::{AddedVocab, Segment};
 use crate::bpe::{Bpe, BpeOptions};
 use crate::normalizer::Normalizer;
 use crate::pretokenizer::PreTokenizer;
@@ -43,6 +44,18 @@ pub struct Tokenizer {
     vocab: Vocab,
     bos: Option<TokenId>,
     eos: Option<TokenId>,
+    added_raw: AddedVocab,
+    added_norm: AddedVocab,
+}
+
+/// A segment of normalized text, as produced by splitting raw text on added
+/// tokens and normalizing the text in between.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum NormSegment {
+    /// Normalized (and pretokenizer-transformed) text, encoded by the model.
+    Text(String),
+    /// An added token, emitted as is.
+    Added(TokenId),
 }
 
 /// Errors when loading a tokenizer.
@@ -232,7 +245,18 @@ impl Tokenizer {
                 }
             }
         }
-        Ok(Self { normalizer, pretokenizer, model, vocab, bos, eos })
+        let added = AddedVocab::parse_json(&v["added_tokens"]);
+        let (norm, raw): (Vec<_>, Vec<_>) = added.into_iter().partition(|t| t.normalized);
+        Ok(Self {
+            normalizer,
+            pretokenizer,
+            model,
+            vocab,
+            bos,
+            eos,
+            added_raw: AddedVocab::new(raw),
+            added_norm: AddedVocab::new(norm),
+        })
     }
 
     /// The vocabulary.
@@ -265,16 +289,58 @@ impl Tokenizer {
         self.eos
     }
 
-    /// Maps raw text into the normalized space.
-    pub fn normalize(&self, text: &str) -> String {
-        let n = match &self.normalizer {
-            Some(n) => n.apply(text),
-            None => text.to_string(),
-        };
-        match &self.pretokenizer {
-            Some(p) => p.transform(&n),
-            None => n,
+    /// Splits raw text on added tokens and normalizes the text in between.
+    pub fn segments(&self, text: &str) -> Vec<NormSegment> {
+        let mut out = Vec::new();
+        let mut first = true;
+        for seg in self.added_raw.split(text) {
+            match seg {
+                Segment::Added(id, _) => {
+                    out.push(NormSegment::Added(id));
+                    first = false;
+                }
+                Segment::Text(r) => {
+                    let n = match &self.normalizer {
+                        Some(n) => n.apply(&text[r]),
+                        None => text[r].to_string(),
+                    };
+                    for seg2 in self.added_norm.split(&n) {
+                        match seg2 {
+                            Segment::Added(id, _) => {
+                                out.push(NormSegment::Added(id));
+                                first = false;
+                            }
+                            Segment::Text(r2) => {
+                                let t = match &self.pretokenizer {
+                                    Some(p) => p.transform_with(&n[r2], first),
+                                    None => n[r2].to_string(),
+                                };
+                                if !t.is_empty() {
+                                    out.push(NormSegment::Text(t));
+                                }
+                                first = false;
+                            }
+                        }
+                    }
+                }
+            }
         }
+        out
+    }
+
+    /// Maps raw text into the normalized space: the concatenation of the
+    /// normalized segments and the surfaces of added tokens.
+    pub fn normalize(&self, text: &str) -> String {
+        let mut out = String::new();
+        for seg in self.segments(text) {
+            match seg {
+                NormSegment::Text(t) => out.push_str(&t),
+                NormSegment::Added(id) => {
+                    out.push_str(&String::from_utf8_lossy(self.vocab.surface(id)))
+                }
+            }
+        }
+        out
     }
 
     /// Piece boundaries of normalized text.
@@ -294,8 +360,15 @@ impl Tokenizer {
         out
     }
 
-    /// Encodes raw text (no special tokens).
+    /// Encodes raw text (no special tokens added by the post-processor).
     pub fn encode(&self, text: &str) -> Vec<TokenId> {
-        self.encode_normalized(&self.normalize(text))
+        let mut out = Vec::new();
+        for seg in self.segments(text) {
+            match seg {
+                NormSegment::Text(t) => out.extend(self.encode_normalized(&t)),
+                NormSegment::Added(id) => out.push(id),
+            }
+        }
+        out
     }
 }

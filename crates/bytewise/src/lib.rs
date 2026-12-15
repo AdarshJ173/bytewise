@@ -12,6 +12,7 @@
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
 
+pub mod added;
 pub mod bpe;
 pub mod bytelevel;
 pub mod normalizer;

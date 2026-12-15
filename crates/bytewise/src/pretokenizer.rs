@@ -163,11 +163,17 @@ fn regex_split(
 impl PreTokenizer {
     /// Text transformation applied before splitting.
     pub fn transform(&self, text: &str) -> String {
+        self.transform_with(text, true)
+    }
+
+    /// Text transformation for a segment; `first` tells whether the segment
+    /// starts the input (relevant for Metaspace's `first` prepend scheme).
+    pub fn transform_with(&self, text: &str, first: bool) -> String {
         match self {
             PreTokenizer::Sequence(v) => {
                 let mut t = text.to_string();
                 for p in v {
-                    t = p.transform(&t);
+                    t = p.transform_with(&t, first);
                 }
                 t
             }
@@ -181,7 +187,12 @@ impl PreTokenizer {
             PreTokenizer::Metaspace { replacement, prepend, .. } => {
                 let r = replacement.to_string();
                 let mut t = text.replace(' ', &r);
-                if *prepend != PrependScheme::Never && !t.is_empty() && !t.starts_with(&r) {
+                let wants = match prepend {
+                    PrependScheme::Always => true,
+                    PrependScheme::First => first,
+                    PrependScheme::Never => false,
+                };
+                if wants && !t.is_empty() && !t.starts_with(&r) {
                     t.insert_str(0, &r);
                 }
                 t
