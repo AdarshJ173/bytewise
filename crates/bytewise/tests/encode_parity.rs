@@ -77,3 +77,13 @@ fn unigram_t5fixture() {
 fn unigram_spiece30k() {
     check("unigram_spiece30k");
 }
+
+#[test]
+fn xglm() {
+    check("xglm");
+}
+
+#[test]
+fn qwen25() {
+    check("qwen25");
+}
