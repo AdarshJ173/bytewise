@@ -1,0 +1,68 @@
+"""Python tests. Run with ``pytest crates/bytewise-py/tests`` after
+``maturin develop`` (or installing the wheel). Tokenizer files come from
+``$BYTEWISE_TOKCACHE`` (see tools/fetch_tokenizers.py)."""
+
+import math
+import os
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+import bytewise
+
+CACHE = Path(os.environ.get("BYTEWISE_TOKCACHE", Path(__file__).parents[3] / "data" / "tokenizers"))
+
+
+def load(name):
+    p = CACHE / f"{name}.json"
+    if not p.exists():
+        pytest.skip(f"{p} missing")
+    return bytewise.Tokenizer.from_file(str(p))
+
+
+def test_cover_contains_true_prefix():
+    tok = load("gpt2")
+    cov = bytewise.Coverer(tok)
+    text = "Hello world, this is bytewise."
+    ids = tok.encode(text)
+    for cut in range(1, len(text)):
+        empty, branches = cov.cover(text[:cut].encode())
+        # Minimal covering prefix of the true encoding.
+        acc, k = 0, 0
+        while acc < cut:
+            acc += len(tok.token_bytes(ids[k]))
+            k += 1
+        ctx, last = ids[: k - 1], ids[k - 1]
+        assert any(list(c) == ctx and last in n for c, n in branches), text[:cut]
+
+
+def test_empty_prefix():
+    cov = bytewise.Coverer(load("gpt2"))
+    assert cov.cover(b"") == (True, [])
+
+
+def test_invalid_utf8_rejected():
+    cov = bytewise.Coverer(load("gpt2"))
+    with pytest.raises(ValueError):
+        cov.cover(b"\xff")
+
+
+def test_byte_lm_with_random_gpt2():
+    torch = pytest.importorskip("torch")
+    transformers = pytest.importorskip("transformers")
+    from bytewise.torch import ByteLM
+
+    tok = load("gpt2")
+    torch.manual_seed(0)
+    cfg = transformers.GPT2Config(n_layer=1, n_head=2, n_embd=16, vocab_size=tok.vocab_size)
+    model = transformers.GPT2LMHeadModel(cfg).eval()
+    lm = ByteLM(model, tok, prompt=[50256], eos=50256)
+    p = "The cap"
+    nb = lm.next_byte_logprobs(p)
+    # A random model puts mass on non-canonical sequences, so the total is
+    # at most one; chain rule holds exactly.
+    assert np.exp(nb).sum() <= 1 + 1e-4
+    lp1 = lm.prefix_logprob(p)
+    lp2 = lm.prefix_logprob(p + "i")
+    assert math.isclose(lp2 - lp1, nb[ord("i")], abs_tol=1e-4)
