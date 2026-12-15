@@ -30,6 +30,29 @@ def logsumexp(xs: Sequence[float]) -> float:
     return m + math.log(sum(math.exp(x - m) for x in xs))
 
 
+def _truncated(cache, n: int):
+    """A cache holding the first ``n`` positions of ``cache``, which stays
+    unchanged. Shares tensor storage when the cache exposes its layers."""
+    layers = getattr(cache, "layers", None)
+    if layers is not None and all(hasattr(l, "keys") for l in layers):
+        new = copy.copy(cache)
+        new.layers = []
+        for l in layers:
+            l2 = copy.copy(l)
+            if getattr(l2, "keys", None) is not None and l2.keys.numel():
+                l2.keys = l2.keys[..., :n, :]
+                l2.values = l2.values[..., :n, :]
+            new.layers.append(l2)
+        return new
+    new = copy.deepcopy(cache)
+    # A negative argument removes that many positions, in every
+    # transformers version that has `crop`.
+    drop = new.get_seq_length() - n
+    if drop > 0:
+        new.crop(-drop)
+    return new
+
+
 class ByteLM:
     """A causal LM viewed as an exact model over bytes of normalized text.
 
@@ -119,12 +142,7 @@ class ByteLM:
         """Scores ``key`` from the primed cache, which matches its first
         ``j`` tokens."""
         base_lp, base_next = self._memo[key[:j]]
-        cache = copy.deepcopy(self._primed[1])
-        # A negative argument removes that many positions, in every
-        # transformers version that has `crop`.
-        drop = cache.get_seq_length() - (len(self.prompt) + j)
-        if drop > 0:
-            cache.crop(-drop)
+        cache = _truncated(self._primed[1], len(self.prompt) + j)
         extra = list(key[j:])
         x = torch.tensor([extra], device=self.device)
         out = self.model(input_ids=x, use_cache=True, **{self._cache_kw: cache})
