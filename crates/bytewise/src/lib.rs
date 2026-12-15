@@ -16,6 +16,7 @@ pub mod bpe;
 pub mod bytelevel;
 pub mod regex;
 pub mod trie;
+pub mod unigram;
 pub mod vocab;
 
 /// Identifier of a token in a tokenizer vocabulary.
