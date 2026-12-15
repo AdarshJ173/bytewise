@@ -87,11 +87,10 @@ impl Bpe {
         let byte_ids = (0..256)
             .map(|b| vocab.get(&table[b].to_string()).copied())
             .collect::<Vec<_>>();
-        if opts.byte_level && byte_ids.iter().any(Option::is_none) {
-            return Err(BpeError(
-                "byte-level vocabulary is missing base byte tokens".into(),
-            ));
-        }
+        // Some byte-level vocabularies (BLOOM, SmolLM2) omit bytes that never
+        // occur in their training data, such as 0xC0 or 0xF5..=0xFF. As in the
+        // reference implementation, such bytes become the unknown token, or are
+        // dropped when there is none; see `represents_byte`.
         let fallback_ids = (0..256)
             .map(|b| vocab.get(&format!("<0x{b:02X}>")).copied())
             .collect::<Vec<_>>();
@@ -117,6 +116,12 @@ impl Bpe {
         self.byte_level
     }
 
+    /// Whether a byte has a base token of its own. A byte-level model without
+    /// one cannot round-trip text containing that byte.
+    pub fn represents_byte(&self, b: u8) -> bool {
+        !self.byte_level || self.byte_ids[b as usize].is_some()
+    }
+
     /// Token id of a vocabulary string.
     pub fn token_id(&self, s: &str) -> Option<TokenId> {
         self.vocab.get(s).copied()
@@ -131,11 +136,16 @@ impl Bpe {
     pub fn initial_symbols(&self, piece: &[u8]) -> Vec<TokenId> {
         let mut out = Vec::with_capacity(piece.len());
         if self.byte_level {
-            out.extend(
-                piece
-                    .iter()
-                    .map(|&b| self.byte_ids[b as usize].expect("checked")),
-            );
+            let mut last_unk = false;
+            for &b in piece {
+                match self.byte_ids[b as usize] {
+                    Some(id) => {
+                        out.push(id);
+                        last_unk = false;
+                    }
+                    None => self.push_unknown(&[b], &mut out, &mut last_unk),
+                }
+            }
             return out;
         }
         let mut buf = [0u8; 4];
