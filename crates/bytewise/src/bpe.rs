@@ -126,27 +126,48 @@ impl Bpe {
             out.extend(piece.iter().map(|&b| self.byte_ids[b as usize].expect("checked")));
             return out;
         }
-        let s = String::from_utf8_lossy(piece);
         let mut buf = [0u8; 4];
         let mut last_unk = false;
-        for c in s.chars() {
-            let cs = c.encode_utf8(&mut buf);
-            if let Some(&id) = self.vocab.get(&*cs) {
-                out.push(id);
-                last_unk = false;
-            } else if self.byte_fallback
-                && cs.bytes().all(|b| self.fallback_ids[b as usize].is_some())
-            {
-                out.extend(cs.bytes().map(|b| self.fallback_ids[b as usize].unwrap()));
-                last_unk = false;
-            } else if let Some(u) = self.unk {
-                if !(self.fuse_unk && last_unk) {
-                    out.push(u);
+        let mut rest = piece;
+        while !rest.is_empty() {
+            // Decode one char; bytes that do not form a valid char (e.g. the
+            // incomplete last char of a prefix) fall back to byte tokens.
+            let (valid, bad) = match std::str::from_utf8(rest) {
+                Ok(s) => (s, 0),
+                Err(e) => {
+                    let v = std::str::from_utf8(&rest[..e.valid_up_to()]).expect("valid prefix");
+                    (v, e.error_len().unwrap_or(rest.len() - e.valid_up_to()))
                 }
-                last_unk = true;
+            };
+            for c in valid.chars() {
+                let cs = c.encode_utf8(&mut buf);
+                if let Some(&id) = self.vocab.get(&*cs) {
+                    out.push(id);
+                    last_unk = false;
+                } else {
+                    self.push_unknown(cs.as_bytes(), &mut out, &mut last_unk);
+                }
             }
+            let tail = &rest[valid.len()..valid.len() + bad];
+            if !tail.is_empty() {
+                self.push_unknown(tail, &mut out, &mut last_unk);
+            }
+            rest = &rest[valid.len() + bad..];
         }
         out
+    }
+
+    /// Emits byte-fallback tokens for `bytes`, or the unknown token.
+    fn push_unknown(&self, bytes: &[u8], out: &mut Vec<TokenId>, last_unk: &mut bool) {
+        if self.byte_fallback && bytes.iter().all(|&b| self.fallback_ids[b as usize].is_some()) {
+            out.extend(bytes.iter().map(|&b| self.fallback_ids[b as usize].unwrap()));
+            *last_unk = false;
+        } else if let Some(u) = self.unk {
+            if !(self.fuse_unk && *last_unk) {
+                out.push(u);
+            }
+            *last_unk = true;
+        }
     }
 
     /// Encodes one piece.
@@ -166,6 +187,19 @@ impl Bpe {
         }
         let syms = self.initial_symbols(piece);
         self.apply_merges(syms)
+    }
+
+    /// Encodes one piece with merges only, ignoring the `ignore_merges`
+    /// whole-piece shortcut. Unlike [`Bpe::encode_piece`] this encoding is
+    /// prefix-closed: every prefix of an encoding is the encoding of the text
+    /// it covers.
+    pub fn encode_piece_merges(&self, piece: &[u8]) -> Vec<TokenId> {
+        self.apply_merges(self.initial_symbols(piece))
+    }
+
+    /// Whether whole pieces found in the vocabulary skip merging.
+    pub fn ignores_merges(&self) -> bool {
+        self.ignore_merges
     }
 
     /// Applies merges to a symbol sequence (lowest rank first, leftmost on ties).
