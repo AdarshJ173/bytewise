@@ -115,7 +115,11 @@ class ByteLM:
         """``log P(text is exactly this)``; needs ``eos``."""
         if self.eos is None:
             return -math.inf
-        ids = self.tok.encode_normalized(self._norm(text).decode("utf-8"))
+        try:
+            norm = self._norm(text).decode("utf-8")
+        except UnicodeDecodeError:  # a text cannot end inside a character
+            return -math.inf
+        ids = self.tok.encode_normalized(norm)
         ((lp, logq),) = self.score_contexts([ids])
         return lp + float(logq[self.eos])
 
