@@ -6,6 +6,7 @@
 
 mod common;
 
+use bytewise::tokenizer::NormSegment;
 use std::path::PathBuf;
 
 fn check(name: &str) {
@@ -26,9 +27,12 @@ fn check(name: &str) {
             failures.push((text.clone(), expected, got));
         }
         // Surfaces must reassemble the normalized text, unless the encoding
-        // contains an unknown token (which is lossy by definition).
+        // contains an unknown token (which is lossy by definition) or an added
+        // token: DeepSeek Coder adds tokens such as "ü" whose byte-level
+        // surface is a different byte (0xFC), so they cannot round-trip.
         let ids = tok.encode(text);
-        if !ids.iter().any(|&i| tok.vocab().is_special(i)) {
+        let plain = matches!(&tok.segments(text)[..], [] | [NormSegment::Text(_)]);
+        if plain && !ids.iter().any(|&i| tok.vocab().is_special(i)) {
             let norm = tok.normalize(text);
             assert_eq!(
                 tok.vocab().decode(&ids),
@@ -96,4 +100,54 @@ fn bloom() {
 #[test]
 fn smollm2() {
     check("smollm2");
+}
+
+#[test]
+fn pythia() {
+    check("pythia");
+}
+
+#[test]
+fn olmo2() {
+    check("olmo2");
+}
+
+#[test]
+fn starcoder2() {
+    check("starcoder2");
+}
+
+#[test]
+fn deepseek_coder() {
+    check("deepseek_coder");
+}
+
+#[test]
+fn granite3() {
+    check("granite3");
+}
+
+#[test]
+fn phi3() {
+    check("phi3");
+}
+
+#[test]
+fn phi2() {
+    check("phi2");
+}
+
+#[test]
+fn mistral() {
+    check("mistral");
+}
+
+#[test]
+fn stablelm2() {
+    check("stablelm2");
+}
+
+#[test]
+fn falcon() {
+    check("falcon");
 }
