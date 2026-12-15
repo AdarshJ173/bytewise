@@ -12,6 +12,7 @@
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
 
+pub mod bpe;
 pub mod bytelevel;
 pub mod regex;
 pub mod trie;
