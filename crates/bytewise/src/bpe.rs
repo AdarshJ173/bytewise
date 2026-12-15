@@ -222,7 +222,16 @@ impl Bpe {
     }
 
     /// Applies merges to a symbol sequence (lowest rank first, leftmost on ties).
-    pub fn apply_merges(&self, mut syms: Vec<TokenId>) -> Vec<TokenId> {
+    pub fn apply_merges(&self, syms: Vec<TokenId>) -> Vec<TokenId> {
+        if syms.len() <= 24 {
+            self.apply_merges_scan(syms)
+        } else {
+            self.apply_merges_heap(syms)
+        }
+    }
+
+    /// Quadratic scan: best for short pieces.
+    fn apply_merges_scan(&self, mut syms: Vec<TokenId>) -> Vec<TokenId> {
         loop {
             let mut best: Option<(u32, usize, TokenId)> = None;
             for i in 0..syms.len().saturating_sub(1) {
@@ -240,6 +249,52 @@ impl Bpe {
                 None => return syms,
             }
         }
+    }
+
+    /// `O(n log n)` merging with a priority queue over a linked list. Symbols
+    /// keep their original start index, so "leftmost on ties" is "smallest
+    /// index", as with the scan.
+    fn apply_merges_heap(&self, syms: Vec<TokenId>) -> Vec<TokenId> {
+        use std::cmp::Reverse;
+        use std::collections::BinaryHeap;
+        let n = syms.len();
+        let mut sym = syms;
+        let mut alive = vec![true; n];
+        let mut prev: Vec<usize> = (0..n).map(|i| i.wrapping_sub(1)).collect();
+        let mut next: Vec<usize> = (1..=n).collect();
+        // (rank, left index, left id, right id)
+        let mut heap = BinaryHeap::new();
+        for i in 0..n.saturating_sub(1) {
+            if let Some((rank, _)) = self.merge(sym[i], sym[i + 1]) {
+                heap.push(Reverse((rank, i, sym[i], sym[i + 1])));
+            }
+        }
+        while let Some(Reverse((rank, i, a, b))) = heap.pop() {
+            let j = next[i];
+            if !alive[i] || j >= n || sym[i] != a || sym[j] != b {
+                continue;
+            }
+            let (r, id) = self.merge(a, b).expect("queued pair merges");
+            debug_assert_eq!(r, rank);
+            sym[i] = id;
+            alive[j] = false;
+            next[i] = next[j];
+            if next[j] < n {
+                prev[next[j]] = i;
+            }
+            let p = prev[i];
+            if p < n {
+                if let Some((r, _)) = self.merge(sym[p], id) {
+                    heap.push(Reverse((r, p, sym[p], id)));
+                }
+            }
+            if next[i] < n {
+                if let Some((r, _)) = self.merge(id, sym[next[i]]) {
+                    heap.push(Reverse((r, i, id, sym[next[i]])));
+                }
+            }
+        }
+        (0..n).filter(|&i| alive[i]).map(|i| sym[i]).collect()
     }
 }
 
@@ -281,5 +336,22 @@ mod tests {
         let m = toy();
         // 'é' is dropped, which makes 'a' and 'b' adjacent: they merge.
         assert_eq!(m.encode_piece("aéb".as_bytes()), vec![3]);
+    }
+
+    #[test]
+    fn heap_merging_matches_scan() {
+        let m = toy();
+        let mut x = 0x2545_F491_4F6C_DD1Du64;
+        for _ in 0..2000 {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            let len = (x % 60) as usize;
+            let mut syms = Vec::with_capacity(len);
+            for k in 0..len {
+                syms.push(((x >> (k % 60)) % 3) as TokenId);
+            }
+            assert_eq!(m.apply_merges_heap(syms.clone()), m.apply_merges_scan(syms));
+        }
     }
 }
