@@ -1,0 +1,16 @@
+[package]
+name = "bytewise-py"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Python bindings for bytewise"
+publish = false
+
+[lib]
+name = "_bytewise"
+crate-type = ["cdylib"]
+
+[dependencies]
+bytewise = { path = "../bytewise" }
+pyo3 = { version = "0.25", features = ["extension-module", "abi3-py39"] }

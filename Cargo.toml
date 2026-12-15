@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/bytewise"]
+members = ["crates/bytewise", "crates/bytewise-py"]
 
 [workspace.package]
 version = "0.1.0"

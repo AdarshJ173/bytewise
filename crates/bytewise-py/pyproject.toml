@@ -1,0 +1,19 @@
+[build-system]
+requires = ["maturin>=1.5,<2"]
+build-backend = "maturin"
+
+[project]
+name = "bytewise"
+description = "Exact byte-level probabilities from any tokenized language model"
+requires-python = ">=3.9"
+license = { text = "MIT OR Apache-2.0" }
+classifiers = ["Programming Language :: Rust", "Programming Language :: Python :: 3"]
+dynamic = ["version"]
+
+[project.optional-dependencies]
+torch = ["torch", "transformers"]
+
+[tool.maturin]
+python-source = "python"
+module-name = "bytewise._bytewise"
+features = ["pyo3/extension-module"]
