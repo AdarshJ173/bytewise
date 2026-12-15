@@ -15,6 +15,7 @@
 pub mod bpe;
 pub mod bytelevel;
 pub mod normalizer;
+pub mod precompiled;
 pub mod pretokenizer;
 pub mod regex;
 pub mod tokenizer;

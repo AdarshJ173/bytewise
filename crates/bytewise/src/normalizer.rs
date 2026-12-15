@@ -1,10 +1,21 @@
 //! Text normalizers (the first stage of a HuggingFace tokenizer pipeline).
 
+use crate::precompiled::Precompiled;
+use crate::regex::Regex;
 use unicode_normalization::UnicodeNormalization;
 
 /// A text normalizer.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug)]
 pub enum Normalizer {
+    /// SentencePiece precompiled charsmap.
+    Precompiled(Box<Precompiled>),
+    /// Replace every (leftmost, non-overlapping) regex match.
+    ReplaceRegex {
+        /// Compiled pattern.
+        regex: Regex,
+        /// Replacement.
+        content: String,
+    },
     /// Apply normalizers in order.
     Sequence(Vec<Normalizer>),
     /// Prepend a string to non-empty text.
@@ -60,6 +71,25 @@ impl Normalizer {
                     s.replace(pattern.as_str(), content)
                 }
             }
+            Normalizer::Precompiled(p) => p.normalize(s),
+            Normalizer::ReplaceRegex { regex, content } => {
+                let chars: Vec<char> = s.chars().collect();
+                let mut out = String::with_capacity(s.len());
+                let mut pos = 0;
+                while pos < chars.len() {
+                    match regex.match_full(&chars, pos) {
+                        Some(e) if e > pos => {
+                            out.push_str(content);
+                            pos = e;
+                        }
+                        _ => {
+                            out.push(chars[pos]);
+                            pos += 1;
+                        }
+                    }
+                }
+                out
+            }
             Normalizer::Nfc => s.nfc().collect(),
             Normalizer::Nfd => s.nfd().collect(),
             Normalizer::Nfkc => s.nfkc().collect(),
@@ -96,11 +126,21 @@ impl Normalizer {
             }
             "Prepend" => Normalizer::Prepend(v["prepend"].as_str().unwrap_or("").to_string()),
             "Replace" => {
-                let pattern = v["pattern"]["String"]
-                    .as_str()
-                    .ok_or("only literal Replace patterns are supported")?
-                    .to_string();
-                Normalizer::Replace { pattern, content: v["content"].as_str().unwrap_or("").into() }
+                let content = v["content"].as_str().unwrap_or("").to_string();
+                if let Some(p) = v["pattern"]["String"].as_str() {
+                    Normalizer::Replace { pattern: p.to_string(), content }
+                } else if let Some(r) = v["pattern"]["Regex"].as_str() {
+                    Normalizer::ReplaceRegex { regex: Regex::new(r).map_err(|e| e.0)?, content }
+                } else {
+                    return Err("Replace without pattern".into());
+                }
+            }
+            "Precompiled" => {
+                let b64 = v["precompiled_charsmap"].as_str().unwrap_or("");
+                if b64.is_empty() {
+                    return Ok(None);
+                }
+                Normalizer::Precompiled(Box::new(Precompiled::from_base64(b64)?))
             }
             "NFC" => Normalizer::Nfc,
             "NFD" => Normalizer::Nfd,
@@ -146,5 +186,11 @@ mod tests {
         .unwrap();
         let n = Normalizer::from_json(&v).unwrap().unwrap();
         assert_eq!(n.apply("a b"), "▁a▁b");
+    }
+
+    #[test]
+    fn regex_replace() {
+        let n = Normalizer::ReplaceRegex { regex: Regex::new(" {2,}").unwrap(), content: "▁".into() };
+        assert_eq!(n.apply("a  b c   d"), "a▁b c▁d");
     }
 }
