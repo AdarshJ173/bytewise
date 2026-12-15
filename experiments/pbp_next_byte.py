@@ -6,6 +6,10 @@ the model gives the true next byte under
 * naive conditioning: tokenize the prompt, run the model, and sum the
   next-token probabilities by first byte (what an application gets when it
   tokenizes a prompt that ends mid-word);
+* token healing (the common heuristic fix): back off the prompt's last
+  token and constrain the next token to start with its text. We give the
+  heuristic its strongest form: a token equal to the backed-off text is
+  followed by one more model step, so all one-token-backoff paths count;
 * exact conditioning: the byte-level model from bytewise covers.
 
 Usage:
@@ -50,6 +54,27 @@ def naive_next_byte(model, ids, fb, n_vocab) -> np.ndarray:
     return out
 
 
+def next_token_probs(model, ids, n_vocab) -> np.ndarray:
+    with torch.no_grad():
+        logits = model(input_ids=torch.tensor([ids])).logits[0, -1].float()
+    return torch.softmax(logits, -1).numpy()[:n_vocab]
+
+
+def healed_next_byte(model, ctx, last, surfaces, fb, n_vocab) -> np.ndarray:
+    """Token healing: drop the last prompt token and condition on text."""
+    r = surfaces[last]
+    p = next_token_probs(model, ctx, n_vocab)
+    out = np.zeros(256)
+    for t in range(n_vocab):
+        s = surfaces[t]
+        if len(s) > len(r) and s.startswith(r):
+            out[s[len(r)]] += p[t]
+    # The token equal to the backed-off text, followed by any token.
+    out += p[last] * naive_next_byte(model, ctx + [last], fb, n_vocab)
+    z = out.sum()
+    return out / z if z > 0 else out
+
+
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--model", required=True)
@@ -68,6 +93,7 @@ def main() -> None:
     model = AutoModelForCausalLM.from_pretrained(args.model, torch_dtype=torch.float32).eval()
     n_vocab = min(tok.vocab_size, model.config.vocab_size)
     fb = first_byte_table(tok)[:n_vocab]
+    surfaces = [tok.token_bytes(t) for t in range(n_vocab)]
     blm = ByteLM(model, tok, prompt=[args.bos], batch_size=8)
 
     lines = [l.strip() for l in Path(args.ud, f"{args.lang}.txt").read_text().splitlines() if l.strip()]
@@ -89,7 +115,9 @@ def main() -> None:
         for cut in rng.sample(cuts, min(args.cuts, len(cuts))):
             prefix = nb[:cut]
             true_b = nb[cut]
-            naive = naive_next_byte(model, [args.bos] + tok.encode_normalized(prefix.decode()), fb, n_vocab)
+            pids = [args.bos] + tok.encode_normalized(prefix.decode())
+            naive = naive_next_byte(model, pids, fb, n_vocab)
+            healed = healed_next_byte(model, pids[:-1], pids[-1], surfaces, fb, n_vocab)
             exact = np.exp(blm.next_byte_logprobs(prefix)[:256])
             rows.append(
                 {
@@ -98,8 +126,10 @@ def main() -> None:
                     "at_token_boundary": cut in bounds,
                     "byte": true_b,
                     "naive_p": float(naive[true_b]),
+                    "healed_p": float(healed[true_b]),
                     "exact_p": float(exact[true_b]),
                     "naive_top": int(naive.argmax()) == true_b,
+                    "healed_top": int(healed.argmax()) == true_b,
                     "exact_top": int(exact.argmax()) == true_b,
                     "exact_mass": float(exact.sum()),
                 }
@@ -114,8 +144,10 @@ def main() -> None:
         return {
             "n": len(rs),
             "naive_bits": bits("naive_p"),
+            "healed_bits": bits("healed_p"),
             "exact_bits": bits("exact_p"),
             "naive_acc": float(np.mean([r["naive_top"] for r in rs])),
+            "healed_acc": float(np.mean([r["healed_top"] for r in rs])),
             "exact_acc": float(np.mean([r["exact_top"] for r in rs])),
         }
 
