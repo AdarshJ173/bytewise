@@ -9,11 +9,13 @@ use bytewise::pretokenizer::PrefixSplit;
 fn restrict(full: &[std::ops::Range<usize>], p: usize) -> PrefixSplit {
     let closed: Vec<_> = full.iter().filter(|r| r.end <= p).cloned().collect();
     let open = full.iter().find(|r| r.end > p).map_or(p, |r| r.start);
-    PrefixSplit { closed, open }
+    PrefixSplit::new(closed, open)
 }
 
 fn check(name: &str) {
-    let Some(tok) = common::load(name) else { return };
+    let Some(tok) = common::load(name) else {
+        return;
+    };
     let Some(pre) = tok.pretokenizer() else {
         eprintln!("{name}: no pretokenizer");
         return;
@@ -28,13 +30,31 @@ fn check(name: &str) {
             let hyps = pre.split_prefix(&t[..p]);
             let want = restrict(&full, p);
             assert!(
-                hyps.contains(&want),
+                hyps.iter()
+                    .any(|h| h.closed == want.closed && h.open == want.open),
                 "{name}: prefix {:?} of {:?}: true split {:?} not in {:?}",
                 &t[..p],
                 t,
                 want,
                 hyps
             );
+            // Re-splitting from the anchor reproduces the pieces after it.
+            for h in hyps
+                .iter()
+                .filter(|h| h.closed == want.closed && h.open == want.open)
+            {
+                let tail: Vec<_> = full
+                    .iter()
+                    .filter(|r| r.start >= h.anchor)
+                    .cloned()
+                    .collect();
+                let again: Vec<_> = pre
+                    .split(&t[h.anchor..])
+                    .into_iter()
+                    .map(|r| r.start + h.anchor..r.end + h.anchor)
+                    .collect();
+                assert_eq!(tail, again, "{name}: anchor {} of {t:?}", h.anchor);
+            }
             nhyp += hyps.len();
             nprefix += 1;
             worst = worst.max(hyps.len());

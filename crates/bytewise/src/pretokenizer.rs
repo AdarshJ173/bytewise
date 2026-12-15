@@ -86,6 +86,21 @@ pub struct PrefixSplit {
     /// past it. Equal to the prefix length when the next piece starts exactly
     /// at the end of the prefix.
     pub open: usize,
+    /// A position at or before `open`, and not inside a closed piece, from
+    /// which splitting the rest of the text again reproduces this split: the
+    /// split of `text[anchor..]` depends on nothing before `anchor`.
+    pub anchor: usize,
+}
+
+impl PrefixSplit {
+    /// A split whose open piece starts at a restart point.
+    pub fn new(closed: Vec<Range<usize>>, open: usize) -> Self {
+        Self {
+            closed,
+            open,
+            anchor: open,
+        }
+    }
 }
 
 /// Streaming Isolated regex split of `text[range]`, where the text continues
@@ -99,21 +114,25 @@ fn regex_stream_split(re: &Regex, text: &str, range: Range<usize>) -> Vec<Prefix
     let n = chars.len();
     let mut info: Vec<Option<(Vec<MatchEnd>, bool)>> = vec![None; n];
     let mut out: Vec<PrefixSplit> = Vec::new();
-    let to_bytes = |c: &[(usize, usize)]| c.iter().map(|&(s, e)| offs[s]..offs[e]).collect::<Vec<_>>();
+    let to_bytes =
+        |c: &[(usize, usize)]| c.iter().map(|&(s, e)| offs[s]..offs[e]).collect::<Vec<_>>();
     // Depth-first over (scan position, start of the current gap, closed pieces).
     let mut stack: Vec<(usize, usize, Vec<(usize, usize)>)> = vec![(0, 0, Vec::new())];
     while let Some((pos, prev, closed)) = stack.pop() {
         if pos == n {
-            // The gap [prev, n) continues, or a match starts exactly at n.
-            out.push(PrefixSplit { closed: to_bytes(&closed), open: offs[prev] });
-            if prev < n {
+            // The gap [prev, n) continues, or a non-empty match starts exactly
+            // at n (if one can).
+            out.push(PrefixSplit::new(to_bytes(&closed), offs[prev]));
+            if prev < n && re.stream_match(&chars, n).0.contains(&MatchEnd::Beyond) {
                 let mut c = closed.clone();
                 c.push((prev, n));
-                out.push(PrefixSplit { closed: to_bytes(&c), open: offs[n] });
+                out.push(PrefixSplit::new(to_bytes(&c), offs[n]));
             }
             continue;
         }
-        let (ends, certain) = info[pos].get_or_insert_with(|| re.stream_match(&chars, pos)).clone();
+        let (ends, certain) = info[pos]
+            .get_or_insert_with(|| re.stream_match(&chars, pos))
+            .clone();
         let mut with_gap = closed.clone();
         if prev < pos {
             with_gap.push((prev, pos));
@@ -126,9 +145,7 @@ fn regex_stream_split(re: &Regex, text: &str, range: Range<usize>) -> Vec<Prefix
                     stack.push((e, e, c));
                 }
                 MatchEnd::At(_) => {}
-                MatchEnd::Beyond => {
-                    out.push(PrefixSplit { closed: to_bytes(&with_gap), open: offs[pos] })
-                }
+                MatchEnd::Beyond => out.push(PrefixSplit::new(to_bytes(&with_gap), offs[pos])),
             }
         }
         if !certain {
@@ -139,9 +156,29 @@ fn regex_stream_split(re: &Regex, text: &str, range: Range<usize>) -> Vec<Prefix
     out
 }
 
+/// Removes splits with the same pieces, keeping the latest anchor.
 fn dedup_splits(v: &mut Vec<PrefixSplit>) {
-    let mut seen = std::collections::HashSet::new();
-    v.retain(|x| seen.insert(x.clone()));
+    let mut best: std::collections::HashMap<(Vec<Range<usize>>, usize), usize> =
+        std::collections::HashMap::new();
+    let mut order = Vec::new();
+    for x in v.drain(..) {
+        let key = (x.closed, x.open);
+        match best.get_mut(&key) {
+            Some(a) => *a = (*a).max(x.anchor),
+            None => {
+                order.push(key.clone());
+                best.insert(key, x.anchor);
+            }
+        }
+    }
+    for key in order {
+        let anchor = best[&key];
+        v.push(PrefixSplit {
+            closed: key.0,
+            open: key.1,
+            anchor,
+        });
+    }
 }
 
 /// Splits `text` (as chars, with byte offsets) by `re` according to `behavior`.
@@ -184,7 +221,11 @@ fn regex_split(
     match behavior {
         SplitBehavior::Isolated => out = parts.iter().map(|&(s, e, _)| (s, e)).collect(),
         SplitBehavior::Removed => {
-            out = parts.iter().filter(|p| !p.2).map(|&(s, e, _)| (s, e)).collect()
+            out = parts
+                .iter()
+                .filter(|p| !p.2)
+                .map(|&(s, e, _)| (s, e))
+                .collect()
         }
         SplitBehavior::MergedWithPrevious => {
             let mut prev_match = false;
@@ -225,7 +266,10 @@ fn regex_split(
             }
         }
     }
-    out.into_iter().filter(|(s, e)| e > s).map(|(s, e)| offs[s]..offs[e]).collect()
+    out.into_iter()
+        .filter(|(s, e)| e > s)
+        .map(|(s, e)| offs[s]..offs[e])
+        .collect()
 }
 
 impl PreTokenizer {
@@ -245,14 +289,21 @@ impl PreTokenizer {
                 }
                 t
             }
-            PreTokenizer::ByteLevel { add_prefix_space: true, .. } => {
+            PreTokenizer::ByteLevel {
+                add_prefix_space: true,
+                ..
+            } => {
                 if text.is_empty() || text.starts_with(' ') {
                     text.to_string()
                 } else {
                     format!(" {text}")
                 }
             }
-            PreTokenizer::Metaspace { replacement, prepend, .. } => {
+            PreTokenizer::Metaspace {
+                replacement,
+                prepend,
+                ..
+            } => {
                 let r = replacement.to_string();
                 let mut t = text.replace(' ', &r);
                 let wants = match prepend {
@@ -287,12 +338,16 @@ impl PreTokenizer {
                 .into_iter()
                 .flat_map(|r| regex_split(regex, *behavior, text, r))
                 .collect(),
-            PreTokenizer::ByteLevel { regex: Some(re), .. } => pieces
+            PreTokenizer::ByteLevel {
+                regex: Some(re), ..
+            } => pieces
                 .into_iter()
                 .flat_map(|r| regex_split(re, SplitBehavior::Isolated, text, r))
                 .collect(),
             PreTokenizer::ByteLevel { regex: None, .. } => pieces,
-            PreTokenizer::Metaspace { replacement, split, .. } => {
+            PreTokenizer::Metaspace {
+                replacement, split, ..
+            } => {
                 if !*split {
                     return pieces;
                 }
@@ -328,15 +383,31 @@ impl PreTokenizer {
     /// reachable by some continuation. `text` must be in the transformed
     /// space and end on a character boundary.
     pub fn split_prefix(&self, text: &str) -> Vec<PrefixSplit> {
-        let mut out = self.stream_range(text, 0..text.len());
+        let mut out = self.split_prefix_continuing(text);
         // The empty continuation: the text ends here.
         let full = self.split(text);
         if let Some(last) = full.last() {
-            out.push(PrefixSplit { closed: full[..full.len() - 1].to_vec(), open: last.start });
+            let anchor = if self.restartable() { last.start } else { 0 };
+            out.push(PrefixSplit {
+                closed: full[..full.len() - 1].to_vec(),
+                open: last.start,
+                anchor,
+            });
         }
-        out.push(PrefixSplit { closed: full, open: text.len() });
+        let anchor = if self.restartable() { text.len() } else { 0 };
+        out.push(PrefixSplit {
+            closed: full,
+            open: text.len(),
+            anchor,
+        });
         dedup_splits(&mut out);
         out
+    }
+
+    /// Like [`PreTokenizer::split_prefix`], for a `text` known to continue
+    /// (non-empty continuation).
+    pub fn split_prefix_continuing(&self, text: &str) -> Vec<PrefixSplit> {
+        self.stream_range(text, 0..text.len())
     }
 
     /// Streaming split of `text[range]` where the text continues past
@@ -344,7 +415,13 @@ impl PreTokenizer {
     fn stream_range(&self, text: &str, range: Range<usize>) -> Vec<PrefixSplit> {
         match self {
             PreTokenizer::Sequence(v) => {
-                let mut hyps = vec![PrefixSplit { closed: Vec::new(), open: range.start }];
+                // The anchor of the first stage's open piece is a restart point
+                // for all later stages, which split inside it.
+                let mut hyps = vec![PrefixSplit {
+                    closed: Vec::new(),
+                    open: range.start,
+                    anchor: usize::MAX,
+                }];
                 for x in v {
                     let mut next = Vec::new();
                     for h in hyps {
@@ -352,7 +429,11 @@ impl PreTokenizer {
                         for s in x.stream_range(text, h.open..range.end) {
                             let mut c = closed.clone();
                             c.extend(s.closed);
-                            next.push(PrefixSplit { closed: c, open: s.open });
+                            next.push(PrefixSplit {
+                                closed: c,
+                                open: s.open,
+                                anchor: h.anchor.min(s.anchor),
+                            });
                         }
                     }
                     dedup_splits(&mut next);
@@ -367,13 +448,17 @@ impl PreTokenizer {
                 );
                 regex_stream_split(regex, text, range)
             }
-            PreTokenizer::ByteLevel { regex: Some(re), .. } => regex_stream_split(re, text, range),
+            PreTokenizer::ByteLevel {
+                regex: Some(re), ..
+            } => regex_stream_split(re, text, range),
             PreTokenizer::ByteLevel { regex: None, .. } => {
-                vec![PrefixSplit { closed: Vec::new(), open: range.start }]
+                vec![PrefixSplit::new(Vec::new(), range.start)]
             }
-            PreTokenizer::Metaspace { replacement, split, .. } => {
+            PreTokenizer::Metaspace {
+                replacement, split, ..
+            } => {
                 if !*split || range.is_empty() {
-                    return vec![PrefixSplit { closed: Vec::new(), open: range.start }];
+                    return vec![PrefixSplit::new(Vec::new(), range.start)];
                 }
                 let mut closed = Vec::new();
                 let mut start = range.start;
@@ -387,9 +472,9 @@ impl PreTokenizer {
                 let mut ended = closed.clone();
                 ended.push(start..range.end);
                 vec![
-                    PrefixSplit { closed, open: start },
+                    PrefixSplit::new(closed, start),
                     // The next character is the replacement character.
-                    PrefixSplit { closed: ended, open: range.end },
+                    PrefixSplit::new(ended, range.end),
                 ]
             }
             PreTokenizer::Digits { individual } => {
@@ -397,6 +482,23 @@ impl PreTokenizer {
                     .expect("static pattern");
                 regex_stream_split(&re, text, range)
             }
+        }
+    }
+
+    /// Whether every piece start is a restart point: at most one stage splits.
+    fn restartable(&self) -> bool {
+        match self {
+            PreTokenizer::Sequence(v) => v.iter().filter(|x| x.splits()).count() <= 1,
+            _ => true,
+        }
+    }
+
+    fn splits(&self) -> bool {
+        match self {
+            PreTokenizer::Sequence(v) => v.iter().any(Self::splits),
+            PreTokenizer::ByteLevel { regex, .. } => regex.is_some(),
+            PreTokenizer::Metaspace { split, .. } => *split,
+            _ => true,
         }
     }
 
@@ -418,7 +520,10 @@ impl PreTokenizer {
         let p = match ty {
             "Sequence" => {
                 let mut out = Vec::new();
-                for x in v["pretokenizers"].as_array().ok_or("Sequence without pretokenizers")? {
+                for x in v["pretokenizers"]
+                    .as_array()
+                    .ok_or("Sequence without pretokenizers")?
+                {
                     if let Some(p) = Self::from_json(x)? {
                         out.push(p);
                     }
@@ -444,7 +549,10 @@ impl PreTokenizer {
                     "Contiguous" => SplitBehavior::Contiguous,
                     b => return Err(format!("unknown split behavior {b}")),
                 };
-                PreTokenizer::Split { regex: Regex::new(&pat).map_err(|e| e.0)?, behavior }
+                PreTokenizer::Split {
+                    regex: Regex::new(&pat).map_err(|e| e.0)?,
+                    behavior,
+                }
             }
             "ByteLevel" => PreTokenizer::ByteLevel {
                 add_prefix_space: v["add_prefix_space"].as_bool().unwrap_or(false),
@@ -455,7 +563,10 @@ impl PreTokenizer {
                 },
             },
             "Metaspace" => {
-                let replacement = v["replacement"].as_str().and_then(|s| s.chars().next()).unwrap_or('▁');
+                let replacement = v["replacement"]
+                    .as_str()
+                    .and_then(|s| s.chars().next())
+                    .unwrap_or('▁');
                 let prepend = match v["prepend_scheme"].as_str() {
                     Some("always") => PrependScheme::Always,
                     Some("first") => PrependScheme::First,
@@ -474,9 +585,9 @@ impl PreTokenizer {
                     split: v["split"].as_bool().unwrap_or(true),
                 }
             }
-            "Digits" => {
-                PreTokenizer::Digits { individual: v["individual_digits"].as_bool().unwrap_or(false) }
-            }
+            "Digits" => PreTokenizer::Digits {
+                individual: v["individual_digits"].as_bool().unwrap_or(false),
+            },
             other => return Err(format!("unsupported pre_tokenizer {other}")),
         };
         Ok(Some(p))
@@ -503,7 +614,11 @@ mod tests {
 
     #[test]
     fn metaspace_transform_and_split() {
-        let p = PreTokenizer::Metaspace { replacement: '▁', prepend: PrependScheme::Always, split: true };
+        let p = PreTokenizer::Metaspace {
+            replacement: '▁',
+            prepend: PrependScheme::Always,
+            split: true,
+        };
         let t = p.transform("Hello world");
         assert_eq!(t, "▁Hello▁world");
         assert_eq!(pieces(&t, &p.split(&t)), vec!["▁Hello", "▁world"]);
@@ -514,9 +629,15 @@ mod tests {
         let re = Regex::new("-").unwrap();
         let t = "a-b--c";
         let r = |b| pieces(t, &regex_split(&re, b, t, 0..t.len()));
-        assert_eq!(r(SplitBehavior::Isolated), vec!["a", "-", "b", "-", "-", "c"]);
+        assert_eq!(
+            r(SplitBehavior::Isolated),
+            vec!["a", "-", "b", "-", "-", "c"]
+        );
         assert_eq!(r(SplitBehavior::Removed), vec!["a", "b", "c"]);
-        assert_eq!(r(SplitBehavior::MergedWithPrevious), vec!["a-", "b-", "-", "c"]);
+        assert_eq!(
+            r(SplitBehavior::MergedWithPrevious),
+            vec!["a-", "b-", "-", "c"]
+        );
         assert_eq!(r(SplitBehavior::MergedWithNext), vec!["a", "-b", "-", "-c"]);
         assert_eq!(r(SplitBehavior::Contiguous), vec!["a", "-", "b", "--", "c"]);
     }
