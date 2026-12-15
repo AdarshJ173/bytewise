@@ -16,6 +16,7 @@ pub mod added;
 pub mod bpe;
 pub mod bytelevel;
 pub mod cover;
+pub mod lm;
 pub mod normalizer;
 pub mod precompiled;
 pub mod pretokenizer;
