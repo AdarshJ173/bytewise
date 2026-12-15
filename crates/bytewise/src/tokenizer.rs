@@ -114,10 +114,15 @@ fn parse_merges(v: &serde_json::Value) -> Result<Vec<(String, String)>, LoadErro
     arr.iter()
         .map(|m| {
             if let Some(s) = m.as_str() {
-                let (a, b) = s.split_once(' ').ok_or_else(|| format!("bad merge {s:?}"))?;
+                let (a, b) = s
+                    .split_once(' ')
+                    .ok_or_else(|| format!("bad merge {s:?}"))?;
                 Ok((a.to_string(), b.to_string()))
             } else if let Some(pair) = m.as_array() {
-                match (pair.first().and_then(|x| x.as_str()), pair.get(1).and_then(|x| x.as_str())) {
+                match (
+                    pair.first().and_then(|x| x.as_str()),
+                    pair.get(1).and_then(|x| x.as_str()),
+                ) {
                     (Some(a), Some(b)) => Ok((a.to_string(), b.to_string())),
                     _ => Err(LoadError(format!("bad merge {m}"))),
                 }
@@ -173,15 +178,21 @@ impl Tokenizer {
                     fuse_unk: m["fuse_unk"].as_bool().unwrap_or(false),
                     ignore_merges: m["ignore_merges"].as_bool().unwrap_or(false),
                 };
-                if m["continuing_subword_prefix"].as_str().is_some_and(|s| !s.is_empty())
-                    || m["end_of_word_suffix"].as_str().is_some_and(|s| !s.is_empty())
+                if m["continuing_subword_prefix"]
+                    .as_str()
+                    .is_some_and(|s| !s.is_empty())
+                    || m["end_of_word_suffix"]
+                        .as_str()
+                        .is_some_and(|s| !s.is_empty())
                 {
                     return Err("BPE with subword prefixes/suffixes is not supported".into());
                 }
                 Model::Bpe(Bpe::new(model_vocab.clone(), &merges, opts).map_err(|e| e.0)?)
             }
             "Unigram" => {
-                let arr = m["vocab"].as_array().ok_or("Unigram vocab is not an array")?;
+                let arr = m["vocab"]
+                    .as_array()
+                    .ok_or("Unigram vocab is not an array")?;
                 let mut pieces = Vec::with_capacity(arr.len());
                 for (i, e) in arr.iter().enumerate() {
                     let p = e[0].as_str().ok_or("bad unigram piece")?.to_string();
@@ -190,7 +201,11 @@ impl Tokenizer {
                     pieces.push((p, s));
                 }
                 let unk = m["unk_id"].as_u64().map(|x| x as TokenId);
-                Model::Unigram(Unigram::new(pieces, unk, m["byte_fallback"].as_bool().unwrap_or(false)))
+                Model::Unigram(Unigram::new(
+                    pieces,
+                    unk,
+                    m["byte_fallback"].as_bool().unwrap_or(false),
+                ))
             }
             other => return Err(LoadError(format!("unsupported model type {other}"))),
         };
@@ -239,7 +254,9 @@ impl Tokenizer {
         let template = if pp["type"] == "TemplateProcessing" {
             Some(pp)
         } else if pp["type"] == "Sequence" {
-            pp["processors"].as_array().and_then(|a| a.iter().find(|p| p["type"] == "TemplateProcessing"))
+            pp["processors"]
+                .as_array()
+                .and_then(|a| a.iter().find(|p| p["type"] == "TemplateProcessing"))
         } else {
             None
         };

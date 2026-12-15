@@ -51,7 +51,10 @@ enum Inst {
     Split(u32, u32),
     Jmp(u32),
     /// Lookahead sub-program `id`; `negate` for `(?!...)`.
-    Look { id: u32, negate: bool },
+    Look {
+        id: u32,
+        negate: bool,
+    },
     Assert(Anchor),
     Match,
 }
@@ -116,7 +119,11 @@ impl Regex {
         p.insts.push(Inst::Match);
         // regex-syntax may fold single-character alternatives into a class; a
         // placeholder swallowed that way would silently drop a lookaround.
-        let nlook_insts = p.insts.iter().filter(|i| matches!(i, Inst::Look { .. })).count();
+        let nlook_insts = p
+            .insts
+            .iter()
+            .filter(|i| matches!(i, Inst::Look { .. }))
+            .count();
         if nlook_insts < look_srcs.len() {
             return Err(RegexError("lookaround could not be placed".into()));
         }
@@ -144,7 +151,10 @@ impl Regex {
                 for c in s.chars() {
                     let cp = c as u32;
                     if cp >= PLACEHOLDER_BASE && cp < PLACEHOLDER_BASE + nlooks as u32 {
-                        p.insts.push(Inst::Look { id: cp - PLACEHOLDER_BASE, negate: false });
+                        p.insts.push(Inst::Look {
+                            id: cp - PLACEHOLDER_BASE,
+                            negate: false,
+                        });
                     } else {
                         p.insts.push(Inst::Char(c));
                     }
@@ -333,8 +343,15 @@ impl Regex {
                             };
                             if ok {
                                 self.add(
-                                    prog, &mut nlist, &mut seen, gen, th.pc + 1, th.cond, text,
-                                    pos + 1, eof,
+                                    prog,
+                                    &mut nlist,
+                                    &mut seen,
+                                    gen,
+                                    th.pc + 1,
+                                    th.cond,
+                                    text,
+                                    pos + 1,
+                                    eof,
                                 );
                             }
                         } else if !eof {
@@ -616,11 +633,17 @@ mod tests {
     fn streaming_word_may_continue() {
         let re = Regex::new(GPT2).unwrap();
         // " wor" could become " world".
-        assert_eq!(re.match_at(&chars(" wor"), 0, false), vec![MatchEnd::At(4), MatchEnd::Beyond]);
+        assert_eq!(
+            re.match_at(&chars(" wor"), 0, false),
+            vec![MatchEnd::At(4), MatchEnd::Beyond]
+        );
         // With the text final, it ends here.
         assert_eq!(re.match_at(&chars(" wor"), 0, true), vec![MatchEnd::At(4)]);
         // A word followed by a space is settled.
-        assert_eq!(re.match_at(&chars("hi there"), 0, false), vec![MatchEnd::At(2)]);
+        assert_eq!(
+            re.match_at(&chars("hi there"), 0, false),
+            vec![MatchEnd::At(2)]
+        );
     }
 
     #[test]
