@@ -15,7 +15,11 @@ use bytewise::tokenizer::{Model, Tokenizer};
 use clap::{Parser, Subcommand};
 
 #[derive(Parser)]
-#[command(name = "bytewise", version, about = "Exact byte-level views of tokenized language models")]
+#[command(
+    name = "bytewise",
+    version,
+    about = "Exact byte-level views of tokenized language models"
+)]
 struct Cli {
     #[command(subcommand)]
     cmd: Cmd,
@@ -87,15 +91,30 @@ fn info(tok: &Tokenizer) {
     println!("model:         {family}");
     println!("vocabulary:    {} tokens", tok.vocab().len());
     println!("longest token: {} bytes", tok.vocab().max_surface_len());
-    println!("normalizer:    {}", if tok.normalizer().is_some() { "yes" } else { "none" });
+    println!(
+        "normalizer:    {}",
+        if tok.normalizer().is_some() {
+            "yes"
+        } else {
+            "none"
+        }
+    );
     match tok.pretokenizer() {
         Some(p) => println!(
             "pretokenizer:  yes (streaming {})",
-            if p.supports_streaming() { "supported" } else { "unsupported" }
+            if p.supports_streaming() {
+                "supported"
+            } else {
+                "unsupported"
+            }
         ),
         None => println!("pretokenizer:  none"),
     }
-    let name = |t: Option<u32>| t.map_or("none".to_string(), |t| format!("{t} {:?}", tok.vocab().string(t)));
+    let name = |t: Option<u32>| {
+        t.map_or("none".to_string(), |t| {
+            format!("{t} {:?}", tok.vocab().string(t))
+        })
+    };
     println!("bos:           {}", name(tok.bos()));
     println!("eos:           {}", name(tok.eos()));
     if let Some(c) = Coverer::new(tok).err() {
@@ -141,7 +160,11 @@ fn print_cover(tok: &Tokenizer, cover: &Cover, json: bool, limit: usize) {
 fn run(cli: Cli) -> Result<(), String> {
     match cli.cmd {
         Cmd::Info { tokenizer } => info(&load(&tokenizer)?),
-        Cmd::Encode { tokenizer, text, verbose } => {
+        Cmd::Encode {
+            tokenizer,
+            text,
+            verbose,
+        } => {
             let tok = load(&tokenizer)?;
             let ids = tok.encode(&text);
             if verbose {
@@ -152,7 +175,13 @@ fn run(cli: Cli) -> Result<(), String> {
                 println!("{ids:?}");
             }
         }
-        Cmd::Cover { tokenizer, prefix, hex, json, limit } => {
+        Cmd::Cover {
+            tokenizer,
+            prefix,
+            hex,
+            json,
+            limit,
+        } => {
             let tok = load(&tokenizer)?;
             let cov = Coverer::new(&tok).map_err(|e| e.to_string())?;
             let bytes = if hex {

@@ -21,14 +21,19 @@ impl Tokenizer {
     #[staticmethod]
     fn from_file(path: &str) -> PyResult<Self> {
         let t = RsTokenizer::from_file(path).map_err(|e| PyValueError::new_err(e.to_string()))?;
-        Ok(Self { inner: Box::leak(Box::new(t)) })
+        Ok(Self {
+            inner: Box::leak(Box::new(t)),
+        })
     }
 
     /// Loads a tokenizer from the text of a `tokenizer.json`.
     #[staticmethod]
     fn from_str(json: &str) -> PyResult<Self> {
-        let t = RsTokenizer::from_json_str(json).map_err(|e| PyValueError::new_err(e.to_string()))?;
-        Ok(Self { inner: Box::leak(Box::new(t)) })
+        let t =
+            RsTokenizer::from_json_str(json).map_err(|e| PyValueError::new_err(e.to_string()))?;
+        Ok(Self {
+            inner: Box::leak(Box::new(t)),
+        })
     }
 
     /// Token ids of `text` (no BOS/EOS added).
@@ -86,7 +91,13 @@ impl Tokenizer {
 }
 
 fn branches(c: Cover) -> (bool, Vec<(Vec<u32>, Vec<u32>)>) {
-    (c.empty, c.branches.into_iter().map(|b| (b.context, b.next)).collect())
+    (
+        c.empty,
+        c.branches
+            .into_iter()
+            .map(|b| (b.context, b.next))
+            .collect(),
+    )
 }
 
 /// Computes covers: the token sequences that can begin a text with a given
@@ -116,13 +127,19 @@ impl Coverer {
     /// Cover of a normalized byte prefix: `(empty, [(context, next), ...])`.
     /// `empty` is true only for the empty prefix.
     fn cover(&self, prefix: &[u8]) -> PyResult<(bool, Vec<(Vec<u32>, Vec<u32>)>)> {
-        let c = self.inner.cover_normalized(prefix).map_err(|e| PyValueError::new_err(e.to_string()))?;
+        let c = self
+            .inner
+            .cover_normalized(prefix)
+            .map_err(|e| PyValueError::new_err(e.to_string()))?;
         Ok(branches(c))
     }
 
     /// Union of the covers of every one-byte extension of `prefix`.
     fn cover_next_bytes(&self, prefix: &[u8]) -> PyResult<Vec<(Vec<u32>, Vec<u32>)>> {
-        let c = self.inner.cover_next_bytes(prefix).map_err(|e| PyValueError::new_err(e.to_string()))?;
+        let c = self
+            .inner
+            .cover_next_bytes(prefix)
+            .map_err(|e| PyValueError::new_err(e.to_string()))?;
         Ok(branches(c).1)
     }
 }
