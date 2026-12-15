@@ -219,7 +219,9 @@ impl Unigram {
 
     /// Precomputes the Viterbi lattice of `s` for [`Unigram::extends_with`].
     pub fn lattice_of(&self, s: &[u8]) -> Lattice {
-        Lattice { best: self.lattice(s) }
+        Lattice {
+            best: self.lattice(s),
+        }
     }
 
     /// Fast check that `encode(s[..i] · surface(t)) == encode(s[..i]) · [t]`,
@@ -256,7 +258,11 @@ impl Unigram {
                     let d = len - cross;
                     let cand = here.score + self.scores[id as usize];
                     if nb[d].map_or(true, |b| cand > b.score) {
-                        nb[d] = Some(Best { score: cand, start: Some(k), id });
+                        nb[d] = Some(Best {
+                            score: cand,
+                            start: Some(k),
+                            id,
+                        });
                     }
                 }
             });
@@ -272,7 +278,11 @@ impl Unigram {
                     let d = pos + len;
                     let cand = here.score + self.scores[id as usize];
                     if nb[d].map_or(true, |b| cand > b.score) {
-                        nb[d] = Some(Best { score: cand, start: Some(i + pos), id });
+                        nb[d] = Some(Best {
+                            score: cand,
+                            start: Some(i + pos),
+                            id,
+                        });
                     }
                     if len == mblen {
                         has_single = true;
@@ -283,7 +293,11 @@ impl Unigram {
                         let d = pos + mblen;
                         let cand = here.score + self.unk_score;
                         if nb[d].map_or(true, |b| cand > b.score) {
-                            nb[d] = Some(Best { score: cand, start: Some(i + pos), id: unk });
+                            nb[d] = Some(Best {
+                                score: cand,
+                                start: Some(i + pos),
+                                id: unk,
+                            });
                         }
                     }
                 }
