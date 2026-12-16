@@ -187,29 +187,24 @@ fn regex_piece_can_hold(re: &Regex, text: &str, partial: bool) -> bool {
     !certain && (1..n).all(|k| !re.stream_match(&chars, k).1)
 }
 
-/// Removes splits with the same pieces, keeping the earliest anchor.
+/// Removes splits with the same pieces, keeping the earliest anchor. The
+/// lists are short (a handful of hypotheses), so a quadratic scan beats
+/// hashing the piece lists.
 fn dedup_splits(v: &mut Vec<PrefixSplit>) {
-    let mut best: std::collections::HashMap<(Vec<Range<usize>>, usize), usize> =
-        std::collections::HashMap::new();
-    let mut order = Vec::new();
+    if v.len() < 2 {
+        return;
+    }
+    let mut out: Vec<PrefixSplit> = Vec::with_capacity(v.len());
     for x in v.drain(..) {
-        let key = (x.closed, x.open);
-        match best.get_mut(&key) {
-            Some(a) => *a = (*a).min(x.anchor),
-            None => {
-                order.push(key.clone());
-                best.insert(key, x.anchor);
-            }
+        match out
+            .iter_mut()
+            .find(|y| y.open == x.open && y.closed == x.closed)
+        {
+            Some(y) => y.anchor = y.anchor.min(x.anchor),
+            None => out.push(x),
         }
     }
-    for key in order {
-        let anchor = best[&key];
-        v.push(PrefixSplit {
-            closed: key.0,
-            open: key.1,
-            anchor,
-        });
-    }
+    *v = out;
 }
 
 /// Whether `re` matches a non-empty prefix of every one-character string,
