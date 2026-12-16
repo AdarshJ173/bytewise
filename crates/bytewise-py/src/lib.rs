@@ -54,6 +54,14 @@ impl Tokenizer {
         self.inner.normalize(text)
     }
 
+    /// Normalized prefixes a raw prompt allows, and whether they are exact:
+    /// `P(raw text starts with prompt)` is the total probability of the
+    /// (prefix-free) alternatives. See `bytewise::boundary`.
+    fn prompt_prefixes(&self, prompt: &str) -> (Vec<String>, bool) {
+        let a = self.inner.prompt_prefixes(prompt);
+        (a.alternatives, a.exact)
+    }
+
     /// Whether `text` normalizes to a single text segment (no added tokens).
     fn is_plain(&self, text: &str) -> bool {
         matches!(&self.inner.segments(text)[..], [] | [NormSegment::Text(_)])

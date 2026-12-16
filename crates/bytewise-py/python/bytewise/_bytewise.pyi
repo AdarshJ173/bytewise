@@ -18,6 +18,9 @@ class Tokenizer:
     def encode_normalized(self, text: str) -> List[int]:
         """Token ids of already-normalized text."""
     def normalize(self, text: str) -> str: ...
+    def prompt_prefixes(self, prompt: str) -> Tuple[List[str], bool]:
+        """Normalized prefixes a raw prompt allows (prefix-free), and whether
+        their union is exactly the prompt event."""
     def is_plain(self, text: str) -> bool:
         """Whether the text contains no added/special tokens."""
     def token_bytes(self, id: int) -> bytes: ...
