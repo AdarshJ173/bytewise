@@ -268,6 +268,10 @@ def cover_sizes():
     col = [AQUA if n in unigram else ORANGE if n in spm else BLUE for n, _ in items]
     ax.barh(list(ys), [v for _, v in items], 0.66, color=col, **BAR)
     ax.set_xscale("log")
+    ax.set_xlim(800, 60000)
+    ax.set_xticks([1000, 3000, 10000, 30000])
+    ax.set_xticklabels(["1k", "3k", "10k", "30k"])
+    ax.xaxis.set_minor_formatter(matplotlib.ticker.NullFormatter())
     ax.set_yticks(list(ys))
     ax.set_yticklabels([n for n, _ in items], fontsize=6.5)
     ax.invert_yaxis()

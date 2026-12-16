@@ -1,0 +1,726 @@
+\documentclass[conference,10pt]{IEEEtran}
+\IEEEoverridecommandlockouts
+
+\usepackage[T1]{fontenc}
+\usepackage{amsmath,amsthm}
+\usepackage{newtxtext,newtxmath}
+\usepackage[scaled=0.86]{beramono}
+\usepackage{microtype}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{multirow}
+\usepackage{siunitx}
+\usepackage{xcolor}
+\usepackage{algorithm}
+\usepackage{algpseudocode}
+\usepackage{cite}
+\usepackage[hidelinks]{hyperref}
+\usepackage[capitalise,noabbrev]{cleveref}
+
+\definecolor{accent}{HTML}{257DE0}
+\hypersetup{colorlinks=true, linkcolor=accent, citecolor=accent, urlcolor=accent}
+\sisetup{detect-all}
+\newtheorem{theorem}{Theorem}
+\newtheorem{definition}{Definition}
+\newtheorem{proposition}{Proposition}
+\theoremstyle{remark}
+\newtheorem*{remark}{Remark}
+
+\newcommand{\enc}{\mathrm{enc}}
+\newcommand{\cover}{\mathrm{cover}}
+\newcommand{\surf}{\mathrm{surf}}
+\newcommand{\NFC}{\mathrm{NFC}}
+\newcommand{\tok}[1]{\texttt{#1}}
+\newcommand{\spc}{\textvisiblespace}
+\newcommand{\bw}{\textsf{bytewise}}
+
+\begin{document}
+
+\title{Exact Byte-Level Probabilities from Any Tokenized Language Model:\\
+Covers for BPE and Unigram, Streaming Pretokenization,\\ and the Normalization Boundary}
+
+\author{\IEEEauthorblockN{The \bw{} authors}
+\IEEEauthorblockA{Open-source project\\
+\url{https://github.com/AdarshJ173/bytewise}}}
+
+\maketitle
+
+\begin{abstract}
+Language models assign probabilities to token sequences, but people and
+programs hand them text. When a prompt ends inside what would have been a
+token, or reaches the model in a Unicode form the tokenizer rewrites, the model
+is conditioned on a token sequence it almost never saw in training, and its
+predictions get much worse. We present \bw{}, a Rust library with Python, C,
+command-line and WebAssembly interfaces that turns a HuggingFace tokenizer and
+any causal language model into an exact model over bytes. The core object is
+the \emph{cover} of a byte prefix: the canonical token sequences whose text first
+reaches past it. We give cover algorithms for every \emph{prefix-closed}
+segmenter, which includes merges-only BPE and SentencePiece Unigram, extend them
+to real multi-stage pretokenizers with lookahead through a three-valued
+streaming regex VM, handle vocabularies that cannot produce some bytes, and
+identify and solve the \emph{normalization boundary}: under NFC, text after a
+prompt can change the prompt's last character. Covers are checked against a
+brute-force oracle and for soundness on every prefix of a multilingual text set
+for 24 production tokenizers. On 1{,}508 prompts cut mid-token in 11 languages,
+exact covers lower the cost of the true next byte by 1.3$\times$ to 7$\times$
+against plain prompting in every one of 19 model--language pairs, and beat
+one-token healing in 14 of them; where the prompt's tokens diverge from the
+text's by two or more tokens, healing costs 3.6 (GPT-2) and 2.8 (XGLM) bits
+against 1.3 and 0.35 exact. On decomposed Korean, the naive conditional
+probability of the next character exceeds one in 26 of 30 affected cuts. The
+library, data and every experiment are open source.
+\end{abstract}
+
+\begin{IEEEkeywords}
+tokenization, language models, byte-level probability, prompt boundary
+problem, token healing, Unicode normalization, BPE, Unigram, WebAssembly, Rust
+\end{IEEEkeywords}
+
+%======================================================================
+\section{Introduction}
+%======================================================================
+
+A tokenized language model (LM) defines a distribution over token sequences.
+Its training data contains one sequence per string, the \emph{canonical}
+encoding produced by its tokenizer. Applications, however, work with strings.
+Whenever a string's encoding is not a prefix of the encoding of its
+continuations, the model is asked about a token sequence it has rarely or
+never seen in that position.
+
+Take the prompt \tok{The capital of Fra}. GPT-2~\cite{radford2019gpt2}
+encodes it with a final token \tok{\spc Fra}. In training, however, the text
+\tok{\spc France} is always the single token \tok{\spc France}, so the model has
+learned that \tok{\spc Fra} is almost never followed by \tok{nce}. Asked for
+the next byte, GPT-2's top choice is \tok{u} at 89\%; the exact byte-level
+model built from the same GPT-2 puts 99.4\% on \tok{n} (\cref{sec:system}). This is the \emph{prompt boundary
+problem}~\cite{lundberg2023healing,phan2024bias,hayase2026bytesampler}. Xu et
+al.~\cite{xu2026finish} measure about three orders of magnitude less
+probability on the right continuation for frontier models, an effect that does
+not shrink with scale. In Chinese, up to a quarter of word boundaries are not
+token boundaries, so even prompts that end on a whole word hit it.
+
+The exact fix is known in principle. The probability that a text starts with a
+byte prefix $p$ is the total probability of the token sequences whose decoding
+starts with $p$. Grouping those sequences by their shortest prefix that reaches
+past $p$ gives a finite, prefix-free set, the cover, and
+\begin{equation}
+  P(\text{text starts with } p) = \sum_{t \in \cover(p)} P_{\mathrm{LM}}(\text{sequence starts with } t).
+  \label{eq:cover}
+\end{equation}
+Phan et al.~\cite{phan2025exact}, Vieira et al.~\cite{vieira2025characters}
+and ByteSampler~\cite{hayase2026bytesampler} compute this object for BPE.
+Our literature sweep (\cref{sec:related}) found four things still open: exact
+covers for Unigram models, any treatment of Unicode normalizers at the
+prompt boundary, a measurement of how often token healing's one-token backoff
+is not enough, and an implementation that is not Python research code tied to
+one framework.
+
+\paragraph*{Contributions}
+\begin{enumerate}
+\item A cover algorithm for every prefix-closed segmenter, including
+  merges-only BPE and Unigram Viterbi, with a merge-tree test for BPE pair
+  validity (\cref{sec:method}).
+\item A streaming pretokenizer: a Pike VM with three-valued lookahead that
+  enumerates every split a continuation can still produce (\cref{sec:pretok}).
+\item The normalization boundary: for NFC, the event a raw prompt defines is a
+  finite union of prefix events whenever its last segment composes to a
+  mark-free character, and a lower bound otherwise (\cref{sec:nfc}).
+\item Verification against brute force and on 24 production tokenizers
+  (\cref{sec:verification}).
+\item Measurements over 11 languages of the prompt boundary problem, of when
+  token healing fails and why, and of the normalization boundary
+  (\cref{sec:experiments}).
+\item A native implementation: a Rust core, PyO3 bindings with a PyTorch
+  adapter and KV-cache reuse, a C ABI, a CLI, and a 970\,KB WebAssembly module
+  that runs exact next-byte prediction in the browser
+  (\cref{sec:system}).
+\end{enumerate}
+
+%======================================================================
+\section{Background and Related Work}\label{sec:related}
+%======================================================================
+
+\paragraph*{Tokenizers} Production LMs use byte-pair encoding
+(BPE)~\cite{sennrich2016bpe}, either over bytes (GPT-2, Llama~3, Qwen) or over
+characters with byte fallback (SentencePiece BPE~\cite{kudo2018sentencepiece}:
+Llama~2, Mistral, Gemma), or the Unigram model~\cite{kudo2018subword} (XGLM,
+T5-style models). A HuggingFace \tok{tokenizer.json}~\cite{hftokenizers}
+chains a \emph{normalizer} (e.g.\ NFC~\cite{uax15}), a \emph{pretokenizer}
+(regular-expression splits such as GPT-2's
+\verb"'s|'t|...| ?\p{L}+|...|\s+(?!\S)|\s+"), and the model. Each stage can
+move the boundary of the last token.
+
+\paragraph*{Exact byte-level methods} Phan et al.~\cite{phan2025exact} define
+cover encodings and compute next-byte distributions with $O(1)$ model calls per
+byte, with applications to fill-in-the-middle and ensembles. Vieira et
+al.~\cite{vieira2025characters} formalize the character-level prefix
+probability, show that exact covering is exponential in the worst case, and use
+a beam. ByteSampler~\cite{hayase2026bytesampler} is exact for HuggingFace
+byte-level BPE pipelines, builds a Valid Covering Tree, and checks pair
+validity in constant time following van Antwerpen and
+Neubeck~\cite{vanantwerpen2024bpe}; its authors list Unigram, WordPiece and
+arbitrary pretokenizers as unsupported. Transducing LMs~\cite{snaebjarnarson2026transducing}
+take a general finite-state view. None of these discusses Unicode normalizers
+at the boundary, and all released code is Python.
+
+\paragraph*{Canonicality} Models leak probability to non-canonical
+tokenizations~\cite{vieira2025canonical,zheng2025broken}. Covers in this work
+range over canonical sequences only, which is what a model trained on canonical
+data is meant to represent; the leaked mass is not counted.
+
+\paragraph*{Token healing} Token healing~\cite{lundberg2023healing,guidance},
+now in \textsf{transformers}~\cite{hf2024healing}, backs off the last prompt
+token and constrains the next one to extend the removed text. Dagan et
+al.~\cite{dagan2024tokenizer} and Athiwaratkun et
+al.~\cite{athiwaratkun2024alignment} show that one token is not always enough
+(backing off three tokens helps code completion), and Xu et
+al.~\cite{xu2026finish} find healing can hurt. No one has measured how often
+the prompt's encoding diverges from the text's by more than one token.
+
+\paragraph*{Where byte-level views are rebuilt} Cross-tokenizer
+distillation~\cite{singh2026bld,wang2026bytedistill}, ensembles over different
+vocabularies~\cite{phan2025exact,chan2026smc,chijiwa2026lvr}, tokenizer-free
+evaluation in bits per byte, constrained decoding, and incremental
+tokenization~\cite{jiang2026incremental} each re-implement a byte-level
+interface, usually approximately. Byte-level
+models~\cite{xue2022byt5,yu2023megabyte,pagnoni2024blt} avoid the problem by
+construction but do not help the many tokenized models in use.
+
+%======================================================================
+\section{Problem Formulation}
+%======================================================================
+
+Let $\Sigma$ be the byte alphabet, $V$ a vocabulary, $\surf(t)\in\Sigma^+$ the
+bytes of token $t$, and $\enc:\Sigma^*\to V^*$ the canonical encoding of
+\emph{normalized} text. An LM gives $P_{\mathrm{LM}}(t_1\ldots t_k)$, the
+probability that a sequence starts with $t_1\ldots t_k$.
+
+\begin{definition}[Cover]
+For a byte prefix $p$, a sequence $t_1\ldots t_k$ is in $\cover(p)$ if it is a
+prefix of $\enc(s)$ for some string $s$ starting with $p$, its decoding reaches
+past $p$ (or equals $p$ with $s=p$), and $t_1\ldots t_{k-1}$ does not reach
+past $p$.
+\end{definition}
+
+Covers partition the strings starting with $p$ by the shortest prefix of their
+encoding that reaches past $p$, which gives~\eqref{eq:cover}. Grouping cover
+sequences by their context $t_1\ldots t_{k-1}$ gives \emph{branches}; one
+forward pass per branch scores every last token. \Cref{fig:cover} shows the
+real cover of \tok{The capital of Fra} under GPT-2: three branches with 31, 52
+and 954 last tokens. The branch \tok{\spc Fr} contains \tok{and} and
+\tok{ant} but not \tok{ance}, since \tok{\spc Fr}\,\tok{ance} is not canonical.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{diagrams/cover}
+\caption{The cover of \tok{The capital of Fra} under GPT-2, computed by
+\bw{}. Three contexts (blue) are extended by 1{,}037 last tokens in total
+(green). The naive prompt instead ends in the token \tok{\spc Fra}, which the
+model rarely saw before \tok{nce}.}
+\label{fig:cover}
+\end{figure}
+
+The \emph{next-byte distribution} after $p$ needs $P(p\,b)$ for all 256 bytes
+$b$. We compute one joint cover of all $p\,b$ at once: the sequences that reach
+at least one byte past $p$. Summing the scored leaves by their byte after $p$
+gives the whole distribution from one model call per branch.
+
+%======================================================================
+\section{Covers for Prefix-Closed Segmenters}\label{sec:method}
+%======================================================================
+
+\begin{definition}[Prefix-closed]
+A segmenter $E$ is prefix-closed if every prefix of an encoding is the encoding
+of its own text: $E(s)_{1..k} = E(\mathrm{decode}(E(s)_{1..k}))$.
+\end{definition}
+
+\begin{theorem}[Open-piece cover]\label{thm:open}
+Let $E$ be prefix-closed and $u$ a non-empty string that may be continued by
+any $x$. The minimal covering prefixes of $E(u\,x)$, over all $x$, are exactly
+\begin{multline*}
+\{E(u_{<i})\,t \;:\; 0\le i<|u|,\ \surf(t) \text{ extends } u_{\ge i},\\
+E(u_{<i}\,\surf(t)) = E(u_{<i})\,t\}.
+\end{multline*}
+\end{theorem}
+
+\begin{IEEEproof}
+($\subseteq$) Let $t_1\ldots t_m$ be the minimal covering prefix of $E(u\,x)$
+and $i=|\mathrm{decode}(t_1\ldots t_{m-1})|<|u|$. Prefix-closure gives
+$t_1\ldots t_{m-1}=E(u_{<i})$; $t_m$ covers the rest of $u$, and
+prefix-closure applied to $t_1\ldots t_m$ gives the equation. ($\supseteq$)
+For such $(i,t)$ take $x$ to be the rest of $\surf(t)$; then
+$E(u\,x)=E(u_{<i})\,t$, and the whole sequence is minimal because $E(u_{<i})$
+covers fewer than $|u|$ bytes.
+\end{IEEEproof}
+
+Only $i \ge |u|-L$ matter, where $L$ is the longest token, so a cover needs at
+most $L$ \emph{bases} $E(u_{<i})$, each with one walk of a byte trie over the
+tokens that extend $u_{\ge i}$ (\cref{alg:cover}).
+
+\paragraph*{Which segmenters are prefix-closed} Merges-only BPE is: merges
+inside a prefix never depend on later bytes, except through the merge order at
+the junction. Canonicality of BPE is local~\cite{berglund2023bpe,vieira2025canonical}:
+a sequence is canonical if and only if every adjacent pair is, so the check in
+\cref{thm:open} reduces to the pair $(\mathrm{last}(E(u_{<i})), t)$.
+SentencePiece byte-fallback tokens depend on the whole character and use the
+full check. Llama~3's \tok{ignore\_merges} breaks prefix-closure; we apply the
+theorem to the merges-only encoder and add every vocabulary token that extends
+the whole open piece, a superset in which the oracle finds no extra sequences.
+Unigram Viterbi is prefix-closed: the best segmentation of $s_{<e}$ depends
+only on $s_{<e}$ (optimal substructure), and with HuggingFace's deterministic
+tie-breaking the backtrack is a function of $s_{<e}$. To our knowledge this is
+the first exact cover for Unigram models. The Unigram check replays only the
+lattice positions the candidate touches, $O(|t|\cdot L)$ instead of a full
+Viterbi pass.
+
+\begin{algorithm}[t]
+\caption{Cover of an open piece $u$ (\cref{thm:open})}\label{alg:cover}
+\begin{algorithmic}[1]
+\Require prefix-closed $E$, open piece $u$, max token length $L$
+\State $C \gets \emptyset$
+\For{$i \gets \max(0,|u|-L)$ \textbf{to} $|u|-1$}
+  \State $b \gets E(u_{<i})$ \Comment{cached; reused across $i$}
+  \If{$b$ does not spell $u_{<i}$} \textbf{continue} \Comment{\tok{<unk>}}
+  \EndIf
+  \ForAll{$t$ in trie walk of $u_{\ge i}$ with $\surf(t)\supseteq u_{\ge i}$}
+    \If{\Call{PairValid}{$\mathrm{last}(b), t$} \textbf{and} \Call{Holds}{$u_{<i}\,\surf(t)$}}
+      \State $C \gets C \cup \{b\,t\}$
+    \EndIf
+  \EndFor
+\EndFor
+\State \Return $C$ grouped by context $b$ into branches
+\end{algorithmic}
+\end{algorithm}
+
+\paragraph*{BPE pair validity from merge trees} \textsc{PairValid}$(a,b)$
+asks whether $E(\surf(a)\,\surf(b)) = [a,b]$. Re-merging the joined surface
+costs $O(|\surf(a)|+|\surf(b)|)$ hash lookups. Following the merge-trajectory
+argument of~\cite{vanantwerpen2024bpe,hayase2026bytesampler}, \bw{} records for
+every merged token the last merge that builds it, keyed by rank, and decides
+validity by walking down the right spine of $a$ and the left spine of $b$,
+rejecting as soon as a merge across the junction would fire before the merges
+that built the two sides. Trees come straight from the merge list; only tokens
+produced by several merges (Llama~3, Qwen) are re-merged once to find the
+right one. A differential test checks the walk against re-merging on about
+300{,}000 pairs per tokenizer for seven tokenizers, including ``hard'' pairs
+obtained by splitting a longer token's surface.
+
+\paragraph*{Unproducible bytes and characters} BLOOM has no token containing
+byte \texttt{0x0B}, and Falcon lacks 28 byte symbols; HuggingFace drops such
+characters when encoding. No sequence decodes to them, so their prefixes get an
+empty cover (probability zero) instead of an error. The same holds for
+characters a Unigram vocabulary cannot spell: XGLM has no piece for 139{,}710
+of the 149{,}106 Unicode letters and digits below U+40000, and 31\% of the
+Korean, 40\% of the Chinese and 13\% of the Japanese Universal
+Dependencies~\cite{nivre2020ud} sentences we use contain at least one. A prompt
+hides this, since \tok{<unk>} is a token the model conditions on; an exact
+byte-level model cannot condition on text it cannot produce, and our
+experiments count and exclude such prefixes. \bw{} reports these gaps for any
+tokenizer (\tok{bytewise audit}).
+
+%======================================================================
+\section{Streaming Pretokenization}\label{sec:pretok}
+%======================================================================
+
+A pretokenizer splits text into pieces that are encoded independently. On a
+prefix, the last pieces are not determined yet: \tok{\spc a} may still grow into
+\tok{\spc ab}, and \verb"\s+(?!\S)" depends on the next character. \bw{}
+represents what is known as a set of hypotheses
+$\textsc{PrefixSplit}\{\mathit{closed}, \mathit{open}, \mathit{anchor}\}$:
+pieces that are final whatever follows, the start of the open piece, and the
+earliest position whose boundary can still move.
+
+The hypotheses come from a Pike VM~\cite{thompson1968regex,cox2009regexvm}
+with leftmost-first priority and \emph{three-valued} assertions. A lookahead
+or end anchor evaluated at the end of known text returns \emph{unknown}; a
+thread that passes an unknown assertion is marked conditional, and its matches
+are reported as \emph{possible} rather than \emph{definite}. A run therefore
+returns every end a continuation could produce, together with whether the
+match can still run past the text. A depth-first search over scan positions
+turns these into split hypotheses; the regex compiler extracts lookarounds into
+sub-programs, so the same VM handles GPT-2, Llama~3, Qwen and DeepSeek
+patterns.
+
+A candidate last token is kept only if some continuation keeps the open piece
+as assumed (\textsc{Holds} in \cref{alg:cover}). The check depends on the text
+only through each character's \emph{signature}, the set of character tests in
+the pattern it passes, so results are memoized on signature strings. Holding is
+monotone: if the piece cannot hold a string it cannot hold any extension. The
+engine therefore tests a token's first character before the whole surface,
+which settles most failures for every token starting with a character of that
+signature at once. Token signatures are interned in a trie so that the
+first-character test is a parent lookup.
+
+%======================================================================
+\section{The Normalization Boundary}\label{sec:nfc}
+%======================================================================
+
+Covers live in normalized space. For a raw prompt $s$, the event to score is
+$\{N(s\,x) : x\}$. For prefix-stable normalizers this is the prefix event of
+$N(s)$. Under NFC~\cite{uax15}, used by Qwen~2.5~\cite{qwen2024qwen25},
+Pythia~\cite{biderman2023pythia} and others, it is not: \tok{e} followed by
+U+0301 becomes \tok{é}, and Hangul jamo compose into syllables. The prompt
+\tok{caf}+\tok{e} does not determine the normalized text's fourth character.
+
+We cut the prompt at its last character $c$ with canonical combining class 0
+and $\mathrm{NFC\_QC}(c)=\mathrm{Yes}$, so that
+$\NFC(s\,x) = \NFC(\mathit{head})\,\NFC(\mathit{tail}\,x)$.
+
+\begin{proposition}
+Let $d=\NFC(\mathit{tail})$. If $d$ is one character whose canonical
+decomposition contains no combining marks, then the first character of
+$\NFC(\mathit{tail}\,x)$ ranges exactly over $d$ and the NFC-stable composites
+whose decomposition extends that of $d$, and the event is the disjoint union
+of the prefix events of $\NFC(\mathit{head})\,e$ over those $e$.
+\end{proposition}
+
+That is about 40 alternatives for \tok{e}, 588 for a Hangul leading consonant,
+and one for most characters. Otherwise $\NFC(s)$ gives a lower bound. The
+alternatives form a byte trie, so their total probability costs one next-byte
+distribution per branching node. This event is the right one when the raw text
+may be in any form; for raw text known to be NFC, the plain prefix event is
+exact. Brute-force partition tests cover starters, combining marks, Hangul and
+Oriya two-part vowels, and eight real tokenizer pipelines.
+
+%======================================================================
+\section{System Design and Implementation}\label{sec:system}
+%======================================================================
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=0.49\textwidth]{diagrams/architecture}\hfill
+\includegraphics[width=0.49\textwidth]{diagrams/dataflow}
+\caption{Left: architecture of \bw{}. The Rust core loads \tok{tokenizer.json}
+directly; any LM plugs in through a forward function. Right: data flow of one
+next-byte step (processes 1.0--6.0, data stores D1--D3). Only process 4.0 calls
+the model.}
+\label{fig:system}
+\end{figure*}
+
+\Cref{fig:system} shows the architecture and the data flow of one next-byte
+step. The core (\tok{crates/bytewise}, about 7{,}600 lines of Rust with tests)
+reads \tok{tokenizer.json} itself: BPE (byte-level and SentencePiece-style,
+\tok{ignore\_merges}, byte fallback), Unigram, normalizers (NFC/NFD/NFKC/NFKD,
+precompiled charsmaps, replace, prepend, strip, lowercase) and pretokenizers
+(regex splits, ByteLevel, Metaspace, Digits, Punctuation, sequences). It is
+model-agnostic: a \emph{ByteLM} wraps any function from a token context to
+next-token log-probabilities.
+
+\paragraph*{Bindings}
+\begin{itemize}
+\item \textbf{Python} via PyO3~\cite{pyo3}: \tok{bytewise.torch.ByteLM}
+  gives prefix and conditional log-probabilities, next-byte distributions,
+  byte-level generation, token healing and \tok{prompt\_logprob} for any
+  \textsf{transformers}~\cite{wolf2020transformers} model, with KV-cache reuse
+  along the text's own encoding; \tok{bytewise.ensemble.ByteMixture} mixes
+  models byte by byte.
+\item \textbf{C ABI} (\tok{include/bytewise.h}) for inference engines.
+\item \textbf{CLI}: \tok{info}, \tok{encode}, \tok{cover}, \tok{cover
+  --next-bytes}, \tok{audit}.
+\item \textbf{WebAssembly}~\cite{haas2017wasm}: a 970\,KB module with no
+  imports and a JavaScript \tok{ByteLM}. With GPT-2 in
+  Transformers.js~\cite{transformersjs} it predicts exact next bytes in the
+  browser with no server.
+\end{itemize}
+
+\paragraph*{Cost engineering} A cold next-byte cover enumerates every token
+that can start at the prefix's end, and its cost is dominated by pretokenizer
+checks for new contexts. We measured each change with
+Callgrind~\cite{nethercote2007valgrind} on a fixed GPT-2 prompt
+(\cref{fig:perf}). Pruning hold checks by the first character, a scratch pool
+for VM thread lists, a linear split deduplication, computing end-of-text splits
+only when needed, the merge-tree pair test, and avoiding work for unmemoized
+calls cut the instruction count from $1.68\times10^9$ to $0.60\times10^9$
+(2.8$\times$), with covers unchanged on the soundness suite.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{figures/fig_performance}
+\caption{Instructions for one cold GPT-2 next-byte cover of
+\tok{Hello world, this is a} (Callgrind, excluding tokenizer loading), after
+each optimization in order. Covers are identical at every step.}
+\label{fig:perf}
+\end{figure}
+
+%======================================================================
+\section{Verification}\label{sec:verification}
+%======================================================================
+
+Exactness is a claim about every prefix, so we test it three ways.
+
+\paragraph*{Brute-force oracle} Synthetic BPE and Unigram tokenizers with
+pretokenizers; for every prefix of every string up to a given length, the
+computed cover equals the set obtained by encoding all strings up to a length
+bound and taking shortest covering prefixes. No sequence is missing and none
+is extra.
+
+\paragraph*{Soundness on 24 production tokenizers} GPT-2, Llama~2~\cite{touvron2023llama2}
+and~3~\cite{dubey2024llama3}, Qwen~2.5 and~3, XGLM~\cite{lin2022xglm},
+BLOOM~\cite{bigscience2022bloom}, SmolLM2~\cite{benallal2025smollm2},
+Pythia, OLMo~2, StarCoder2, DeepSeek Coder, DeepSeek-V3, Granite~3, Phi-2,
+Phi-3, Mistral 7B, Mistral-Nemo, Gemma~2~\cite{gemma2024gemma2} and~3,
+StableLM~2, Falcon~\cite{almazrouei2023falcon}, and two Unigram fixtures. On
+every character prefix of a multilingual set (about 7{,}000 per tokenizer),
+every cover sequence is canonical, reaches past the prefix and is minimal, and
+the text's own encoding is covered. \Cref{fig:sizes} shows how large these
+covers get: Gemma and XGLM next-byte covers average 24{,}000 to 37{,}000
+leaves, with maxima near 145{,}000.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{figures/fig_cover_sizes}
+\caption{Mean number of leaves in a joint next-byte cover, over every
+character prefix of the multilingual soundness set, for 20 production
+tokenizers. Large character vocabularies (Gemma, XGLM) give the largest covers.}
+\label{fig:sizes}
+\end{figure}
+
+\paragraph*{Parity and identities} Encoding matches HuggingFace
+\textsf{tokenizers} on a 1{,}193-text multilingual fixture for all 24.
+Next-byte distributions sum to one within $2\times10^{-8}$, the chain rule
+holds, primed and unprimed scoring agree, and the JavaScript path matches the
+direct sum of separate prefix covers within $1.2\times10^{-14}$. Continuous
+integration runs the Rust, Python and WebAssembly suites on every commit.
+
+%======================================================================
+\section{Experiments}\label{sec:experiments}
+%======================================================================
+
+All experiments run on CPU, one thread per job, on Universal
+Dependencies~\cite{nivre2020ud} sentences (60 per language, three random cuts
+each). Models: GPT-2 (124M, byte-level BPE), XGLM-564M (Unigram),
+SmolLM2-135M and Qwen2.5-0.5B. Scripts and raw per-cut results are in the
+repository; every number below is regenerated from them.
+
+\subsection{Next byte after a prompt cut}\label{sec:demo}
+
+We score the true next byte after the cut three ways. \emph{Naive} encodes the
+prompt and asks the model. \emph{Healed} backs off one token and constrains the
+next token to extend the removed text~\cite{lundberg2023healing}.
+\emph{Exact} uses covers. \Cref{fig:nextbyte} shows cuts that fall inside a
+token of the text's own encoding (1{,}508 in total).
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=\textwidth]{figures/fig_next_byte}
+\caption{Bits on the true next byte at mid-token cuts (lower is better), by
+language and model; the second row of labels is the number of cuts. Exact
+covers beat naive prompting in every pair and one-token healing in 14 of 19;
+the four losses are 0.01--0.03 bits. Numbers above the green bars are exact
+bits.}
+\label{fig:nextbyte}
+\end{figure*}
+
+\begin{table}[t]
+\centering
+\caption{Mid-token cuts, selected pairs: bits on the true next byte and top-1
+accuracy of the exact model (naive top-1 in parentheses).}
+\label{tab:nextbyte}
+\small
+\begin{tabular}{@{}llrrrrr@{}}
+\toprule
+model & lang & $n$ & naive & healed & exact & top-1 \\
+\midrule
+GPT-2 & en & 130 & 7.70 & 2.19 & \textbf{1.43} & 64\% (10\%) \\
+GPT-2 & de & 102 & 8.22 & 3.09 & \textbf{2.82} & 46\% (8\%) \\
+GPT-2 & fi & 96 & 7.04 & 4.99 & \textbf{4.09} & 15\% (7\%) \\
+GPT-2 & zh & 13 & 9.59 & 3.35 & \textbf{2.96} & 38\% (0\%) \\
+XGLM & en & 140 & 6.62 & 2.59 & \textbf{2.11} & 58\% (6\%) \\
+XGLM & fr & 130 & 7.23 & 2.27 & \textbf{1.80} & 62\% (9\%) \\
+XGLM & ru & 138 & 2.11 & 0.64 & \textbf{0.49} & 86\% (50\%) \\
+XGLM & hi & 126 & 0.67 & 0.25 & \textbf{0.12} & 97\% (79\%) \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Naive prompting costs 5.8 to 9.6 bits in 12 of the 19 pairs: the model is
+nearly certain the token boundary it was shown is real. Exact covers cost 0.1
+to 4.4 bits. XGLM is a Unigram model, so to our knowledge these are the first
+exact byte-level results for one. Where exact loses to healing (GPT-2 Korean
+and Russian, XGLM Japanese and Korean) the margin is at most 0.03 bits, within
+noise for these sample sizes.
+
+\emph{An honest negative.} At cuts that fall on the text's own token
+boundaries, naive prompting is better: 1.05 against 1.41 bits for GPT-2
+English, and up to 0.88 bits better for Turkish. A naive prompt quietly tells
+the model that a boundary is there. An application with an arbitrary prompt
+does not know that, so the fair comparison is over all cuts, where exact is
+lower than naive in all 19 pairs and lower than or within 0.05 bits of healing
+in all 19.
+
+\subsection{When token healing fails}
+
+Healing backs off one token, so it repairs a prompt whose encoding diverges
+from the text's own encoding in its last token only. We count diverging tokens
+per cut (\cref{fig:healing}). Two or more diverge in 10.8\% of GPT-2 mid-token
+cuts (73 of 676 over 11 languages) and 17.4\% of XGLM's (71 of 408 over 3).
+With a divergence of one, healing is within 0.1 to 0.3 bits of exact. With two
+or more it costs 3.61 against 1.25 bits (GPT-2) and 2.75 against 0.35 (XGLM):
+the backed-off context is itself off the canonical path.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{figures/fig_healing}
+\caption{Mid-token cuts split by how many final prompt tokens differ from the
+text's own encoding. One-token healing is close to exact when one token
+differs and fails when two or more do.}
+\label{fig:healing}
+\end{figure}
+
+Backing off more tokens closes the gap at a price. \emph{heal-$k$} removes the
+last $k$ prompt tokens and sums over every token path that reproduces their
+text, pruning paths below $10^{-4}$ of the canonical path's probability.
+\Cref{fig:healk} shows that once $k$ reaches the divergence, heal-$k$ agrees
+with the exact distribution to two decimals: both compute the same quantity,
+one over all paths of the backed-off text and one over canonical covers. The
+difference is cost and foreknowledge. heal-$k$ takes 4 to 13 times as many
+model calls, growing with $k$, and $k$ must be fixed before the divergence is
+known; covers find the needed context from the tokenizer alone. An absolute
+pruning floor ($10^{-7}$) drops the true path once the removed text spans
+several tokens and gave heal-3 10.8 bits at token boundaries; the floor must be
+relative.
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=\textwidth]{figures/fig_healk}
+\caption{heal-$k$ against exact covers, GPT-2 English (176 cuts): bits against
+model calls per prediction (log scale). heal-$k$ reaches the exact value once
+$k$ is at least the divergence, at 4--13$\times$ the calls.}
+\label{fig:healk}
+\end{figure*}
+
+\subsection{The normalization boundary}
+
+On UD text as distributed (NFC), $N(\text{prompt})$ is a prefix of the
+normalized text at essentially every cut. On the same text decomposed to NFD,
+as macOS file names and some input methods produce, it is not at 4.9\% of all
+cuts for Qwen2.5: 51.5\% in Korean, 22.7\% in Yoruba, 8.9\% in Greek, 6.8\% in
+Japanese and 5.9\% in Turkish. \Cref{fig:nfd} shows what this does to
+Qwen2.5-0.5B.
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=\textwidth]{figures/fig_nfd}
+\caption{Qwen2.5-0.5B on NFD text. (a) Where $N(\text{prompt})$ is not a prefix
+of the normalized text, the naive conditional
+$\log P(N(s\,c))-\log P(N(s))$ exceeds probability one in 85 of 142 cuts, by up
+to $2^{22}$ on Korean. (b) Even where it is a prefix, a prompt ending in a
+character that can still compose excludes every composite it starts: 20.5 bits
+naive against 2.5 exact on the next Korean jamo.}
+\label{fig:nfd}
+\end{figure*}
+
+The naive conditional subtracts the log-probabilities of two events that are
+not nested, so its mean over affected cuts is meaningless. The exact
+conditional is a proper distribution: 2.10 bits on Korean, where prompts end in
+jamo and the event is exact. Where a prompt ends in an accented letter the
+proposition gives a lower bound on the probability (upper bound on bits): at
+most 1.49 bits on French and 1.32 on Greek.
+
+\subsection{Ensembles across tokenizers}
+
+Covers put models with different vocabularies on one byte scale, so they can be
+mixed byte by byte (\cref{fig:ens}). With GPT-2, SmolLM2 and XGLM on 20
+sentences per language, a Bayesian mixture beats each model by 0.05 bits per
+byte on English, where they are close. On German and French, where XGLM (the
+only multilingual model) dominates, the posterior moves to it and the mixture
+pays about 0.02 bits per byte for learning that. Fixed linear averaging pays
+far more. This is a use of the engine, not a new ensembling
+method~\cite{phan2025exact,chan2026smc}.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{figures/fig_ensembles}
+\caption{Bits per UTF-8 byte of three models with different tokenizers and
+three byte-level mixtures. No shared vocabulary is needed.}
+\label{fig:ens}
+\end{figure}
+
+\subsection{Cost}
+
+On the multilingual fixture with one thread, a GPT-2 prefix cover takes
+0.13\,ms at the median (1.2 branches, 0.18 off the text's own path) and a joint
+next-byte cover 77\,ms cold (1.7 branches, about 51{,}000 leaves) or 20\,ms
+for warm contexts, measured before the optimizations of \cref{fig:perf}. Model
+calls are one per off-path branch: 0.2 per prefix and 0.5 per next-byte
+distribution on GPT-2, in line with the 0.12 to 1.17 extra forward passes Xu
+et al.~\cite{xu2026finish} measure for ByteSampler. We have not run
+ByteSampler on the same prompts; a head-to-head speed comparison is future
+work.
+
+%======================================================================
+\section{Where This Is Useful}
+%======================================================================
+
+The library answers one question exactly: what does this model think comes
+next, in bytes, given text that may end anywhere. That question shows up in
+more places than it first seems.
+
+\begin{itemize}
+\item \textbf{Completion where the user stops typing.} Code editors, search
+  boxes and autocomplete cut text mid-identifier and mid-word. Exact next-byte
+  prediction removes the boundary artifact without guessing how many tokens to
+  back off.
+\item \textbf{Languages without spaces, and agglutinative ones.} Chinese,
+  Japanese, Korean, Finnish and Turkish prompts hit token boundaries inside
+  words far more often. The largest naive losses in \cref{fig:nextbyte} are
+  here.
+\item \textbf{Text that is not NFC.} Decomposed text from file systems and input
+  methods breaks NFC-normalizing tokenizers in a way no prior method handles
+  (\cref{fig:nfd}).
+\item \textbf{Tokenizer-agnostic evaluation.} Bits per byte computed from the
+  canonical encoding alone ignores boundary effects; covers give an exact
+  per-byte score that compares models with different vocabularies.
+\item \textbf{Ensembles, distillation and speculative decoding across
+  vocabularies}, which need a byte-level interface and today use
+  approximations~\cite{singh2026bld,wang2026bytedistill}.
+\item \textbf{Constrained decoding} over byte-level grammars without token
+  misalignment.
+\item \textbf{Auditing a tokenizer} before deployment: which bytes and
+  characters it can never produce, and which prompts it silently drops.
+\end{itemize}
+
+%======================================================================
+\section{Limitations}
+%======================================================================
+
+\begin{itemize}
+\item Exactness under NFC is proved and tested for mark-free final segments;
+  accented final characters get a lower bound. Precompiled SentencePiece
+  charsmaps and NFKC are treated as not prefix-stable and use the naive prefix
+  (a subset of the true event).
+\item WordPiece is not supported (no current causal LM uses it), nor is the
+  \tok{WhitespaceSplit} pretokenizer. Added tokens that match ordinary text are
+  encoded correctly but not proposed inside covers.
+\item Covers range over canonical sequences. Probability the model leaks to
+  non-canonical tokenizations~\cite{zheng2025broken} is not counted.
+\item Next-byte covers for large character vocabularies (Gemma, XGLM) reach
+  tens of thousands of leaves; the CPU cost of a cold cover is milliseconds,
+  not microseconds.
+\item Experiments use small models (124M to 564M parameters) on CPU, with 60
+  sentences per language. Effects on larger models are reported by others to
+  be at least as large~\cite{xu2026finish}, but we did not measure them here.
+\end{itemize}
+
+%======================================================================
+\section{Conclusion}
+%======================================================================
+
+Exactness at the prompt boundary needs more than BPE covers. It needs the
+tokenizers people actually use, Unigram and byte-fallback models and
+vocabularies with holes included; it needs pretokenizers handled as streams;
+and it needs the normalization boundary. \bw{} provides all three, each
+checked against brute force, in a native library small enough to run in a
+browser tab. The measurements show the cost of ignoring the problem is large
+and uneven: several bits per byte where a prompt ends inside a word, more in
+languages without spaces, and an ill-defined probability when text is not in
+the form the tokenizer expects.
+
+\paragraph*{Availability} Code (Rust, Python, C, WebAssembly), data, result
+files and scripts: \url{https://github.com/AdarshJ173/bytewise}. Browser demo:
+\url{https://huggingface.co/spaces/AAJ007/bytewise}.
+
+\bibliographystyle{IEEEtran}
+\bibliography{refs}
+
+\end{document}
