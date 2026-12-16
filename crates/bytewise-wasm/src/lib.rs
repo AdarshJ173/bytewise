@@ -207,7 +207,10 @@ mod tests {
 
     #[test]
     fn round_trip() {
-        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../data/tokenizers/gpt2.json");
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../data/tokenizers/gpt2.json"
+        );
         let Ok(src) = std::fs::read(path) else {
             return;
         };
