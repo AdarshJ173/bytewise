@@ -44,7 +44,12 @@ def first_byte_table(tok: bytewise.Tokenizer) -> np.ndarray:
     return fb
 
 
+# Model forward passes, to compare the cost of the methods.
+CALLS = [0]
+
+
 def naive_next_byte(model, ids, fb, n_vocab) -> np.ndarray:
+    CALLS[0] += 1
     with torch.no_grad():
         logits = model(input_ids=torch.tensor([ids])).logits[0, -1].float()
     p = torch.softmax(logits, -1).numpy()[:n_vocab]
@@ -55,6 +60,7 @@ def naive_next_byte(model, ids, fb, n_vocab) -> np.ndarray:
 
 
 def next_token_probs(model, ids, n_vocab) -> np.ndarray:
+    CALLS[0] += 1
     with torch.no_grad():
         logits = model(input_ids=torch.tensor([ids])).logits[0, -1].float()
     return torch.softmax(logits, -1).numpy()[:n_vocab]
@@ -75,12 +81,22 @@ def healed_next_byte(model, ctx, last, surfaces, fb, n_vocab) -> np.ndarray:
     return out / z if z > 0 else out
 
 
+def path_logprob(model, ids, start) -> float:
+    """log P(ids[start:] | ids[:start]) in one forward pass."""
+    with torch.no_grad():
+        logits = model(input_ids=torch.tensor([ids])).logits[0].float()
+    lp = torch.log_softmax(logits, -1)
+    return float(sum(lp[i - 1, ids[i]] for i in range(start, len(ids))))
+
+
 def backoff_next_byte(model, ctx, r, surfaces, by_surface, fb, n_vocab, prune=1e-7, w=1.0) -> np.ndarray:
     """Multi-token healing (token alignment): the prompt's last k tokens were
     removed, leaving the text ``r``. Generation must reproduce ``r`` with any
     token path (not only the canonical one) and the next byte is the first
     one past ``r``. Paths whose probability falls below ``prune`` are
-    dropped. Returns unnormalized next-byte masses."""
+    dropped; callers set ``prune`` relative to the canonical path's
+    probability, since an absolute floor drops the true path of a long
+    removed text. Returns unnormalized next-byte masses."""
     p = next_token_probs(model, ctx, n_vocab)
     out = np.zeros(256)
     for t in range(n_vocab):
@@ -132,6 +148,7 @@ def main() -> None:
     fb = first_byte_table(tok)[:n_vocab]
     surfaces = [tok.token_bytes(t) for t in range(n_vocab)]
     blm = ByteLM(model, tok, prompt=[args.bos], batch_size=8)
+    tok_cov = bytewise.Coverer(tok)
     by_surface: dict = {}
     for t, sf in enumerate(surfaces):
         if sf:
@@ -166,13 +183,20 @@ def main() -> None:
             naive = naive_next_byte(model, pids, fb, n_vocab)
             healed = healed_next_byte(model, pids[:-1], pids[-1], surfaces, fb, n_vocab)
             exact = np.exp(blm.next_byte_logprobs(prefix)[:256])
-            extra = {}
+            # One forward pass per branch of the joint next-byte cover.
+            extra = {"exact_calls": len(tok_cov.cover_next_bytes(prefix))}
             for k in args.heal_k:
                 # Back off at most the whole prompt (keeping BOS).
                 kk = min(k, len(pids) - 1)
                 r = b"".join(surfaces[t] for t in pids[len(pids) - kk :])
-                hk = backoff_next_byte(model, pids[: len(pids) - kk], r, surfaces, by_surface, fb, n_vocab)
+                # Keep paths at least 1e-4 times as likely as the canonical one.
+                floor = 1e-4 * math.exp(path_logprob(model, pids, len(pids) - kk))
+                CALLS[0] = 0
+                hk = backoff_next_byte(
+                    model, pids[: len(pids) - kk], r, surfaces, by_surface, fb, n_vocab, prune=floor
+                )
                 hk = hk / hk.sum() if hk.sum() > 0 else hk
+                extra[f"heal{k}_calls"] = CALLS[0]
                 extra[f"heal{k}_p"] = float(hk[true_b])
                 extra[f"heal{k}_top"] = int(hk.argmax()) == true_b
             rows.append(
