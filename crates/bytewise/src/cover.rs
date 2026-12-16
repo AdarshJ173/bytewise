@@ -373,20 +373,19 @@ impl<'a> Coverer<'a> {
             None
         };
         let ok = fast.unwrap_or_else(|| {
-            let hyps = if partial {
-                pre.split_prefix_continuing(complete)
-            } else {
-                pre.split_prefix(complete)
-            };
             let end = complete.len();
-            hyps.iter().any(|g| {
+            let fits = |g: &PrefixSplit| {
                 (g.open == o && g.closed == want)
                     || (!partial
                         && g.open == end
                         && g.closed.len() == want.len() + 1
                         && g.closed[..want.len()] == want[..]
                         && g.closed[want.len()] == (o..end))
-            })
+            };
+            // The splits for a text that ends here are needed only when no
+            // continuing split fits, and cost a full split of the text.
+            pre.split_prefix_continuing(complete).iter().any(fits)
+                || (!partial && pre.split_prefix_ended(complete).iter().any(fits))
         });
         if memo {
             self.cache.borrow_mut().hold.insert(key, ok);

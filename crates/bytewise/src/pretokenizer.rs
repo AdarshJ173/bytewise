@@ -425,7 +425,16 @@ impl PreTokenizer {
     /// space and end on a character boundary.
     pub fn split_prefix(&self, text: &str) -> Vec<PrefixSplit> {
         let mut out = self.split_prefix_continuing(text);
-        // The empty continuation: the text ends here.
+        out.extend(self.split_prefix_ended(text));
+        dedup_splits(&mut out);
+        out
+    }
+
+    /// The splits of [`PreTokenizer::split_prefix`] for the empty
+    /// continuation alone: the text ends here, its last piece either open
+    /// or closed.
+    pub fn split_prefix_ended(&self, text: &str) -> Vec<PrefixSplit> {
+        let mut out = Vec::with_capacity(2);
         let full = self.split(text);
         if let Some(last) = full.last() {
             let anchor = if self.restartable() { last.start } else { 0 };
@@ -441,7 +450,6 @@ impl PreTokenizer {
             open: text.len(),
             anchor,
         });
-        dedup_splits(&mut out);
         out
     }
 
