@@ -40,6 +40,18 @@ tokenization of the prompt's end together with the continuation.
 * **Every BPE variant in use.** Byte-level BPE (GPT-2, Llama 3, Qwen,
   BLOOM, SmolLM2), SentencePiece BPE with byte fallback (Llama 2), and
   `ignore_merges`.
+* **The normalization boundary.** Under NFC (Qwen, Pythia), text after a
+  prompt can compose with its last character: `e` + U+0301 becomes `é`, and
+  Hangul jamo join into syllables. Then `normalize(prompt)` is not a prefix of
+  the normalized text, and no prior method accounts for it. bytewise returns
+  the exact set of normalized prefixes a raw prompt allows (588 for a Hangul
+  leading consonant), checked by brute force.
+* **When token healing fails.** Backing off one token repairs a prompt whose
+  tokens diverge from the text's own encoding by one token. In 21% of
+  English mid-token cuts they diverge by two or more; there healing costs
+  2.88 bits per next byte against 0.49 exact (GPT-2).
+* **A native core.** Rust, with Python (PyO3), C and command-line interfaces,
+  so inference engines can embed it.
 * **Verified.** Covers are checked against a brute-force oracle on synthetic
   tokenizers (no missing and no extra sequences) and for soundness on 10 real
   tokenizers. Next-byte distributions sum to 1 within 2e-8.
@@ -78,6 +90,7 @@ lm = ByteLM(model, tok, prompt=[50256])
 lp = lm.next_byte_logprobs(b"The capital of Fra")   # 257 entries: bytes + end
 lm.conditional_logprob("The capital of Fra", "nce")
 ids = lm.heal(b"The capital of Fra")                # samples a canonical leaf
+lm.prompt_logprob("The cafe")  # (log P, exact): includes "café", "cafẹ", ...
 ```
 
 Build the extension with `maturin build --release -m crates/bytewise-py/Cargo.toml`.
