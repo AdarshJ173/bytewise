@@ -144,6 +144,17 @@ symbols. HuggingFace silently drops such characters when encoding. No token
 sequence decodes to a string containing them, so prefixes containing them
 get an empty cover, which means probability 0, rather than an error.
 
+Characters behave the same way in a Unigram or BPE vocabulary without byte
+fallback. XGLM has no piece for 139,710 of the 149,106 Unicode letters and
+digits below U+40000 (`Tokenizer::audit`; the same characters encode to
+`<unk>` in HuggingFace `tokenizers`). Most are rare, but not all: 31% of
+the Korean UD sentences we use (309 of 989), 40% of the Chinese (202 of 500)
+and 13% of the Japanese (69 of 543) contain at least one. The model gives
+those texts probability 0. Prompting hides this, because the prompt's
+`<unk>` is still a token the model can condition on; the exact byte-level
+model cannot condition on text it cannot produce, and our experiments leave
+such prefixes out and count them.
+
 ### 3.5 The normalization boundary
 
 Covers live in the normalized space. For a raw prompt `s` the event to score
