@@ -1,4 +1,4 @@
-//! Cost profile of covers on real text: for every character-boundary prefix
+//! Cost profile of covers on real text: for evenly spaced character cuts
 //! of the multilingual fixture, the number of branches (one LM call each),
 //! the branches off the text's own encoding (the calls a primed KV cache
 //! does not already answer), leaves, and time; for both the prefix cover
@@ -59,20 +59,31 @@ fn main() {
         let tok = Tokenizer::from_file(&path).unwrap();
         let cov = Coverer::new(&tok).unwrap();
         let (mut pre, mut next) = (Acc::default(), Acc::default());
-        for text in texts.iter().step_by(3) {
+        for text in texts.iter().step_by(6) {
             let segs = tok.segments(text);
             let [NormSegment::Text(norm)] = &segs[..] else {
                 continue;
             };
             let ids = tok.encode_normalized(norm);
-            for (k, _) in norm.char_indices().skip(1) {
+            // Up to 12 evenly spaced character cuts per text keep a run to
+            // a minute or two per tokenizer.
+            let cuts: Vec<usize> = norm.char_indices().skip(1).map(|(k, _)| k).collect();
+            let stride = cuts.len().div_ceil(12).max(1);
+            for &k in cuts.iter().step_by(stride) {
                 let p = &norm.as_bytes()[..k];
                 let t = Instant::now();
                 let c = cov.cover_normalized(p).unwrap();
                 pre.add(&c, &ids, t.elapsed().as_secs_f64());
                 let t = Instant::now();
                 let c = cov.cover_next_bytes(p).unwrap();
-                next.add(&c, &ids, t.elapsed().as_secs_f64());
+                let dt = t.elapsed().as_secs_f64();
+                if dt > 1.0 && std::env::var_os("COVER_STATS_SLOW").is_some() {
+                    eprintln!(
+                        "slow next-byte cover {dt:.1}s: {:?}",
+                        String::from_utf8_lossy(p)
+                    );
+                }
+                next.add(&c, &ids, dt);
             }
         }
         let name = std::path::Path::new(&path)
