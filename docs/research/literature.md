@@ -57,6 +57,37 @@ token.
   Generalizes byte-level reduction to any sub-vocabulary (e.g. the intersection of
   two models' vocabularies) so ensembles can step more than one byte at a time.
 
+## 1c. Third sweep (December 2026): the closest work
+
+Notes in `research_notes/Tokenization boundary research gaps/`.
+
+* *ByteSampler* (Hayase et al., 2506.14123, ICML 2026). The closest prior work: exact
+  byte-level sampling for real HuggingFace **byte-level BPE** pipelines, including
+  lookahead pretokenizer regexes, added tokens, `ignore_merges` and Llama 3 style merge
+  lists, tested on Llama 3/4, Qwen, DeepSeek, OLMo and Phi. Overhead of about 0.7 extra
+  tokens over plain BPE (Xu et al., 2601.23223, measure 0.12 to 1.17 extra forward
+  passes on realistic prompts). Unigram, WordPiece, Gemma-style and other tokenizers
+  are listed as unsupported. Its appendix normalizes the prompt once; the normalization
+  boundary is not discussed. Python research code (MIT).
+* *From Language Models over Tokens to Language Models over Characters* (Vieira et
+  al., 2412.03719, ICML 2025). Exact but exponential for BPE; a beam approximation runs
+  at 3 to 115 bytes/s. Implementation `genlm-bytes` (Apache-2.0, Python).
+* *Transducing LMs* (2603.05193): finite-state transducer view, about 10 to 20 bytes/s.
+* *Byte-level distillation* (BLD, 2604.07466) converts the teacher with Vieira's
+  approximation at 10.4 s per sample and reports compounding errors; *CSD* (NVIDIA,
+  Oct 2026) and ALM keep a residual for unmatched mass. Both call cross-tokenizer
+  distillation open.
+* Token healing: Dagan et al. (2402.01035) and Athiwaratkun et al. (2403.08688; backing
+  off three tokens beats one by 3.7%) show one-token backoff is not always enough, but
+  no one measures how often the prompt's tokenization diverges by two or more tokens.
+  Xu et al. find healing can hurt (German, Qwen3-32B).
+
+**What remains open after this sweep** (searched, not found): an exact method for
+Unigram (XGLM, T5-style) or WordPiece models; any treatment of the Unicode
+normalization boundary; a measurement of multi-token divergence at prompt boundaries;
+a native library an inference engine can embed (all released code is Python). These
+are the claims `bytewise` makes, each checked against brute force.
+
 **Consequence for this project.** Cross-tokenizer byte-level ensembling is
 established; our ensemble experiment is a use of the engine, not a claim of novelty.
 What remains open, and what `bytewise` addresses, is coverage and verification:
