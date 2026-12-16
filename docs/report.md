@@ -237,6 +237,27 @@ With two or more it is about 3 (GPT-2) and 8 (XGLM) times worse in bits. These a
 where retokenizing the prompt changes more than its last token, so the
 backed-off context is itself off the canonical path.
 
+Backing off more tokens closes the gap, at a price. *heal-k* removes the last
+k prompt tokens and sums over every token path that reproduces their text
+(token alignment with marginalization; paths below 1e-4 of the canonical
+path's probability are pruned), then reads the next byte. GPT-2, English,
+176 cuts:
+
+| cut | divergence | n | heal-1 | heal-2 | heal-3 | exact | calls: heal-1 / 2 / 3 | exact |
+|---|---|---|---|---|---|---|---|---|
+| mid-token | 1 | 103 | 1.67 | 1.68 | 1.68 | 1.68 | 4.5 / 14.3 / 31.8 | 2.6 |
+| mid-token | 2 | 27 | 2.82 | **0.49** | **0.49** | **0.49** | 3.1 / 11.6 / 37.4 | 3.5 |
+| boundary | 0 | 46 | 1.41 | 1.41 | 1.41 | 1.41 | 5.9 / 11.1 / 19.7 | 2.5 |
+
+Once k reaches the divergence, heal-k agrees with the exact distribution to
+two decimals: the two compute the same quantity, one over all token paths
+of the backed-off text and one over canonical covers. The differences are
+cost and knowledge. heal-k takes 4 to 13 times as many model calls, growing
+with k, and k has to be fixed before the divergence is known; covers find
+the needed context from the tokenizer alone. (An absolute pruning floor of
+1e-7 drops the true path once the removed text spans several tokens and
+gave heal-3 10.8 bits at token boundaries; the floor must be relative.)
+
 ### 5.3 The normalization boundary
 
 *Prevalence.* On UD text as distributed, which is NFC, `normalize(prompt)` is
