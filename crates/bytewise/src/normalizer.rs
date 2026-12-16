@@ -282,7 +282,7 @@ mod tests {
         assert!(gemma.never_outputs(' '));
         assert!(!gemma.never_outputs('▁'));
         let seq = |v| Normalizer::Sequence(v);
-        assert!(seq(vec![gemma.clone(), Normalizer::Nfc]).never_outputs(' ') == false);
+        assert!(!seq(vec![gemma.clone(), Normalizer::Nfc]).never_outputs(' '));
         assert!(seq(vec![Normalizer::Nfkc, gemma.clone()]).never_outputs(' '));
         assert!(!seq(vec![gemma.clone(), Normalizer::Prepend(" ".into())]).never_outputs(' '));
         assert!(!Normalizer::Nfc.never_outputs(' '));
