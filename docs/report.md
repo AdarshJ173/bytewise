@@ -20,8 +20,8 @@ cannot produce some bytes, and Unicode NFC normalizers. Covers are checked
 against a brute-force oracle on synthetic tokenizers and for soundness on
 every prefix of a multilingual text set for 20 real tokenizers. In
 experiments with GPT-2 on 11 languages and XGLM on 3, naive tokenization of a
-prompt cut mid-token costs 6 to 9 bits on the true next byte, where exact
-covers cost 0.6 to 4.4. One-token *token healing* recovers most of the gap,
+prompt cut mid-token costs 5.8 to 9.6 bits on the true next byte in 12 of the
+14 model-language pairs, where exact covers cost 0.9 to 4.4. One-token *token healing* recovers most of the gap,
 but not when the prompt's tokens diverge from the text's own encoding by two
 or more tokens, which happens in 11% (GPT-2) and 17% (XGLM) of mid-token cuts.
 There healing costs 3.6 and 2.8 bits against 1.3 and 0.35 exact. We also
