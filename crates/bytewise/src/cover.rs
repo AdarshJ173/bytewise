@@ -188,7 +188,11 @@ struct Cache {
     /// Token -> interned signature of its surface; `SIG_UNSET` until
     /// computed, `SIG_NONE` if the surface is not valid UTF-8.
     tok_sig: Vec<u32>,
+    /// Signature strings of token surfaces and of all their prefixes, as a
+    /// trie: string -> id, and per id the id of the string one character
+    /// shorter (`SIG_NONE` for one character).
     tok_sig_ids: FxHashMap<Vec<u32>, u32>,
+    sig_parent: Vec<u32>,
     /// (signature of the open piece's text before a token, piece structure)
     /// -> interned id, for [`Coverer::head_id`].
     heads: FxHashMap<(Vec<u32>, Vec<usize>), u32>,
@@ -403,13 +407,24 @@ impl<'a> Coverer<'a> {
             }
         }
         let id = match std::str::from_utf8(self.tok.vocab().surface(t)) {
-            Ok(s) => {
+            Ok(s) if !s.is_empty() => {
                 let sig = self.signature(pre, s);
                 let mut c = self.cache.borrow_mut();
-                let n = c.tok_sig_ids.len() as u32;
-                *c.tok_sig_ids.entry(sig).or_insert(n)
+                let mut parent = SIG_NONE;
+                for k in 1..=sig.len() {
+                    parent = match c.tok_sig_ids.get(&sig[..k]) {
+                        Some(&id) => id,
+                        None => {
+                            let n = c.sig_parent.len() as u32;
+                            c.tok_sig_ids.insert(sig[..k].to_vec(), n);
+                            c.sig_parent.push(parent);
+                            n
+                        }
+                    };
+                }
+                parent
             }
-            Err(_) => SIG_NONE,
+            _ => SIG_NONE,
         };
         let mut c = self.cache.borrow_mut();
         let n = self.tok.vocab().len();
@@ -466,15 +481,60 @@ impl<'a> Coverer<'a> {
             Some(hid) => self.token_sig(t).map(|sig| (hid, sig)),
             None => None,
         };
-        let Some(key) = key else {
+        let Some((hid, sig)) = key else {
             return self.piece_can_hold(prefix, h, tail);
         };
-        if let Some(&ok) = self.cache.borrow().hold_tok.get(&key) {
+        let s = self.tok.vocab().surface(t);
+        let i = tail.len() - s.len();
+        let depth = std::str::from_utf8(s).map_or(0, |x| x.chars().count());
+        self.sig_can_hold(prefix, h, hid, sig, &tail[..i], s, depth)
+    }
+
+    /// [`Self::token_can_hold`] for the first `depth` characters of the
+    /// token surface `s`, whose signature string has id `sig`. Holding is
+    /// monotone (if the piece cannot hold a string it cannot hold any
+    /// extension), so the string's first character is checked first: most
+    /// failures happen there, and settle every token that starts with a
+    /// character of that signature with a single pretokenizer run.
+    #[allow(clippy::too_many_arguments)]
+    fn sig_can_hold(
+        &self,
+        prefix: &[u8],
+        h: &PrefixSplit,
+        hid: u32,
+        sig: u32,
+        before: &[u8],
+        s: &[u8],
+        depth: usize,
+    ) -> bool {
+        if let Some(&ok) = self.cache.borrow().hold_tok.get(&(hid, sig)) {
             return ok;
         }
-        let ok = self.piece_can_hold_with(prefix, h, tail, false);
-        self.cache.borrow_mut().hold_tok.insert(key, ok);
-        ok
+        let check = |sig: u32, depth: usize| {
+            let text = std::str::from_utf8(s).expect("signed surfaces are UTF-8");
+            let end = text.char_indices().nth(depth).map_or(s.len(), |(b, _)| b);
+            let mut tail = before.to_vec();
+            tail.extend_from_slice(&s[..end]);
+            let ok = self.piece_can_hold_with(prefix, h, &tail, false);
+            self.cache.borrow_mut().hold_tok.insert((hid, sig), ok);
+            ok
+        };
+        if depth > 1 {
+            let first = {
+                let c = self.cache.borrow();
+                let mut a = sig;
+                while c.sig_parent[a as usize] != SIG_NONE {
+                    a = c.sig_parent[a as usize];
+                }
+                a
+            };
+            let known = self.cache.borrow().hold_tok.get(&(hid, first)).copied();
+            if !known.unwrap_or_else(|| check(first, 1)) {
+                self.cache.borrow_mut().hold_tok.insert((hid, sig), false);
+                return false;
+            }
+        }
+        check(sig, depth)
     }
 
     /// Adds the cover of the open piece of `h` to `out`, as (tokens before
