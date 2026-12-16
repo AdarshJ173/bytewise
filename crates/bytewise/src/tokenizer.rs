@@ -167,7 +167,15 @@ impl Tokenizer {
             (p, _) => p,
         };
         let m = &v["model"];
-        let ty = m["type"].as_str().ok_or("model without type")?;
+        // Older files (GPT-2's on the Hub) omit the type; `tokenizers`
+        // infers it from the fields, as here.
+        let ty = match m["type"].as_str() {
+            Some(t) => t,
+            None if m.get("merges").is_some() => "BPE",
+            None if m["vocab"].is_array() => "Unigram",
+            None if m.get("max_input_chars_per_word").is_some() => "WordPiece",
+            None => return Err("model without type".into()),
+        };
 
         // Token strings by id, including added tokens.
         let mut strings: Vec<Option<String>> = Vec::new();

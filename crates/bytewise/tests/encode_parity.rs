@@ -171,3 +171,22 @@ fn deepseek_v3() {
 fn mistral_nemo() {
     check("mistral_nemo");
 }
+
+/// GPT-2's `tokenizer.json` on the Hub has no `model.type`; it loads as BPE
+/// and encodes like the typed copy.
+#[test]
+fn model_type_is_inferred() {
+    let Some(tok) = common::load("gpt2") else {
+        return;
+    };
+    let path = common::tokcache().join("gpt2.json");
+    let Ok(src) = std::fs::read_to_string(&path) else {
+        return;
+    };
+    let mut v: serde_json::Value = serde_json::from_str(&src).unwrap();
+    v["model"].as_object_mut().unwrap().remove("type");
+    let untyped = bytewise::tokenizer::Tokenizer::from_json(&v).unwrap();
+    for s in ["Hello world", "naïve café 123", "  spaces\n"] {
+        assert_eq!(untyped.encode(s), tok.encode(s), "{s}");
+    }
+}
