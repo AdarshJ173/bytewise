@@ -33,6 +33,13 @@ enum Cmd {
         #[arg(short, long)]
         tokenizer: String,
     },
+    /// Report what the tokenizer cannot represent: unproducible bytes, text
+    /// the normalizer rewrites, lossy round trips, boundary behavior.
+    Audit {
+        /// Paths to HuggingFace tokenizer.json files.
+        #[arg(required = true)]
+        tokenizers: Vec<String>,
+    },
     /// Encode text and print token ids (and surfaces with --verbose).
     Encode {
         #[arg(short, long)]
@@ -181,6 +188,16 @@ fn run(cli: Cli) -> Result<(), String> {
                 }
             } else {
                 println!("{ids:?}");
+            }
+        }
+        Cmd::Audit { tokenizers } => {
+            for (i, path) in tokenizers.iter().enumerate() {
+                let tok = load(path)?;
+                if i > 0 {
+                    println!();
+                }
+                println!("== {path}");
+                print!("{}", tok.audit());
             }
         }
         Cmd::Cover {
