@@ -184,3 +184,12 @@ def test_prompt_logprob_nfc_boundary():
     lp, _ = lm.prompt_logprob("한ᄀ")
     want = logsumexp([lm.prefix_logprob(a) for a in alts])
     assert lp == pytest.approx(want, abs=1e-6)
+
+
+def test_audit():
+    a = load("bloom").audit()
+    assert a["unproducible_utf8"] == [0x0B]
+    assert a["boundary"] == "stable"
+    q = load("qwen25").audit()
+    assert q["boundary"] == "nfc" and q["normalizer"] == "NFC"
+    assert any("café" in i for i, _ in q["normalized"])

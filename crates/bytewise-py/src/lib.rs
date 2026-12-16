@@ -5,7 +5,7 @@ use ::bytewise::cover::{Cover, Coverer as RsCoverer};
 use ::bytewise::tokenizer::{NormSegment, Tokenizer as RsTokenizer};
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
-use pyo3::types::PyBytes;
+use pyo3::types::{PyBytes, PyDict};
 
 /// A cover as Python sees it: `(empty, [(context, next), ...])`.
 type PyCover = (bool, Vec<(Vec<u32>, Vec<u32>)>);
@@ -60,6 +60,32 @@ impl Tokenizer {
     fn prompt_prefixes(&self, prompt: &str) -> (Vec<String>, bool) {
         let a = self.inner.prompt_prefixes(prompt);
         (a.alternatives, a.exact)
+    }
+
+    /// Load-time report (see `bytewise::audit`): a dict with
+    /// `unproducible_utf8`, `unproducible_invalid` (lists of bytes),
+    /// `normalizer`, `boundary` ("stable", "mostly_stable", "nfc",
+    /// "unstable"), `normalized` and `lossy` (lists of string pairs) and
+    /// `textual_added` (list of strings). `str(audit)` in Rust is the CLI text.
+    fn audit<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
+        use ::bytewise::audit::Boundary;
+        let a = self.inner.audit();
+        let d = PyDict::new(py);
+        let ints = |v: Vec<u8>| v.into_iter().map(u16::from).collect::<Vec<_>>();
+        d.set_item("unproducible_utf8", ints(a.unproducible_utf8))?;
+        d.set_item("unproducible_invalid", ints(a.unproducible_invalid))?;
+        d.set_item("normalizer", a.normalizer)?;
+        let b = match a.boundary {
+            Boundary::Stable => "stable",
+            Boundary::MostlyStable => "mostly_stable",
+            Boundary::Nfc => "nfc",
+            Boundary::Unstable => "unstable",
+        };
+        d.set_item("boundary", b)?;
+        d.set_item("normalized", a.normalized)?;
+        d.set_item("lossy", a.lossy)?;
+        d.set_item("textual_added", a.textual_added)?;
+        Ok(d)
     }
 
     /// Whether `text` normalizes to a single text segment (no added tokens).

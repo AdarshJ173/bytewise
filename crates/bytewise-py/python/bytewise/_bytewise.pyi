@@ -1,6 +1,6 @@
 """Type stubs for the Rust extension module."""
 
-from typing import List, Optional, Sequence, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 __version__: str
 
@@ -21,6 +21,9 @@ class Tokenizer:
     def prompt_prefixes(self, prompt: str) -> Tuple[List[str], bool]:
         """Normalized prefixes a raw prompt allows (prefix-free), and whether
         their union is exactly the prompt event."""
+    def audit(self) -> Dict[str, Any]:
+        """Load-time report: unproducible bytes, normalizer and its boundary
+        class, rewritten and lossy probe strings, textual added tokens."""
     def is_plain(self, text: str) -> bool:
         """Whether the text contains no added/special tokens."""
     def token_bytes(self, id: int) -> bytes: ...
