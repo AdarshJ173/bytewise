@@ -116,7 +116,47 @@ def backoff_next_byte(model, ctx, r, surfaces, by_surface, fb, n_vocab, prune=1e
     return out
 
 
+def summary(rs) -> dict:
+    if not rs:
+        return {}
+    bits = lambda k: float(np.mean([-math.log2(max(r[k], 1e-12)) for r in rs]))
+    return {
+        "n": len(rs),
+        "naive_bits": bits("naive_p"),
+        "healed_bits": bits("healed_p"),
+        "exact_bits": bits("exact_p"),
+        "naive_acc": float(np.mean([r["naive_top"] for r in rs])),
+        "healed_acc": float(np.mean([r["healed_top"] for r in rs])),
+        "exact_acc": float(np.mean([r["exact_top"] for r in rs])),
+    }
+
+
+def summarize(rows) -> dict:
+    """Summary over cuts whose prefix the model can produce. A prefix holding
+    a character no token covers (XGLM encodes it as <unk>) has probability 0,
+    so its next byte is undefined; naive prompting hides this behind <unk>."""
+    ok = [r for r in rows if r["exact_mass"] > 0]
+    return {
+        "unproducible_prefix": len(rows) - len(ok),
+        "all": summary(ok),
+        "mid_token": summary([r for r in ok if not r["at_token_boundary"]]),
+        "token_boundary": summary([r for r in ok if r["at_token_boundary"]]),
+    }
+
+
+def resummarize(path: str) -> None:
+    """Recompute the summary line of a result file from its rows."""
+    lines = Path(path).read_text().splitlines()
+    head, rows = json.loads(lines[0]), [json.loads(l) for l in lines[1:]]
+    head = {k: head[k] for k in ("model", "lang", "seconds")} | summarize(rows)
+    Path(path).write_text("\n".join([json.dumps(head)] + [json.dumps(r) for r in rows]) + "\n")
+
+
 def main() -> None:
+    if len(sys.argv) > 2 and sys.argv[1] == "--resummarize":
+        for p in sys.argv[2:]:
+            resummarize(p)
+        return
     ap = argparse.ArgumentParser()
     ap.add_argument("--model", required=True)
     ap.add_argument("--tokenizer", required=True)
@@ -219,28 +259,7 @@ def main() -> None:
         blm.clear_cache()
     dt = time.time() - t0
 
-    def summary(rs):
-        if not rs:
-            return {}
-        bits = lambda k: float(np.mean([-math.log2(max(r[k], 1e-12)) for r in rs]))
-        return {
-            "n": len(rs),
-            "naive_bits": bits("naive_p"),
-            "healed_bits": bits("healed_p"),
-            "exact_bits": bits("exact_p"),
-            "naive_acc": float(np.mean([r["naive_top"] for r in rs])),
-            "healed_acc": float(np.mean([r["healed_top"] for r in rs])),
-            "exact_acc": float(np.mean([r["exact_top"] for r in rs])),
-        }
-
-    res = {
-        "model": args.model,
-        "lang": args.lang,
-        "seconds": dt,
-        "all": summary(rows),
-        "mid_token": summary([r for r in rows if not r["at_token_boundary"]]),
-        "token_boundary": summary([r for r in rows if r["at_token_boundary"]]),
-    }
+    res = {"model": args.model, "lang": args.lang, "seconds": dt, **summarize(rows)}
     print(json.dumps(res, indent=1))
     if args.out:
         Path(args.out).parent.mkdir(parents=True, exist_ok=True)
