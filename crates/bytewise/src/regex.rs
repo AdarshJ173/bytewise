@@ -332,16 +332,42 @@ impl Regex {
     }
 
     fn run(&self, prog: &Prog, text: &[char], start: usize, eof: bool) -> RunResult {
+        // Thread lists and the visited table are reused across runs: the
+        // pretokenizer checks of a cover make many short runs.
+        type Scratch = (Vec<Thread>, Vec<Thread>, Vec<u32>);
+        thread_local! {
+            static SCRATCH: std::cell::RefCell<Vec<Scratch>> =
+                const { std::cell::RefCell::new(Vec::new()) };
+        }
+        let (mut clist, mut nlist, mut seen) =
+            SCRATCH.with(|s| s.borrow_mut().pop()).unwrap_or_default();
+        clist.clear();
+        seen.clear();
+        seen.resize(prog.insts.len(), u32::MAX);
+        let res = self.run_with(prog, text, start, eof, &mut clist, &mut nlist, &mut seen);
+        SCRATCH.with(|s| s.borrow_mut().push((clist, nlist, seen)));
+        res
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn run_with(
+        &self,
+        prog: &Prog,
+        text: &[char],
+        start: usize,
+        eof: bool,
+        clist: &mut Vec<Thread>,
+        nlist: &mut Vec<Thread>,
+        seen: &mut [u32],
+    ) -> RunResult {
         let n = text.len();
         let mut res = RunResult::default();
-        let mut clist: Vec<Thread> = Vec::new();
-        let mut seen = vec![u32::MAX; prog.insts.len()];
         let mut gen = 0u32;
-        self.add(prog, &mut clist, &mut seen, gen, 0, false, text, start, eof);
+        self.add(prog, clist, seen, gen, 0, false, text, start, eof);
         let mut pos = start;
         loop {
             gen += 1;
-            let mut nlist: Vec<Thread> = Vec::new();
+            nlist.clear();
             for th in clist.iter() {
                 match &prog.insts[th.pc as usize] {
                     Inst::Match => {
@@ -365,8 +391,8 @@ impl Regex {
                             if ok {
                                 self.add(
                                     prog,
-                                    &mut nlist,
-                                    &mut seen,
+                                    nlist,
+                                    seen,
                                     gen,
                                     th.pc + 1,
                                     th.cond,
@@ -385,7 +411,7 @@ impl Regex {
             if nlist.is_empty() || pos >= n {
                 break;
             }
-            clist = nlist;
+            std::mem::swap(clist, nlist);
             pos += 1;
         }
         res
