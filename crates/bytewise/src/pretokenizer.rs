@@ -108,8 +108,12 @@ impl PrefixSplit {
 /// could produce (a superset of the reachable ones).
 fn regex_stream_split(re: &Regex, text: &str, range: Range<usize>) -> Vec<PrefixSplit> {
     let sub = &text[range.clone()];
-    let chars: Vec<char> = sub.chars().collect();
-    let mut offs: Vec<usize> = sub.char_indices().map(|(i, _)| i + range.start).collect();
+    let mut chars: Vec<char> = Vec::with_capacity(sub.len());
+    let mut offs: Vec<usize> = Vec::with_capacity(sub.len() + 1);
+    for (i, c) in sub.char_indices() {
+        chars.push(c);
+        offs.push(i + range.start);
+    }
     offs.push(range.end);
     let n = chars.len();
     let mut info: Vec<Option<(Vec<MatchEnd>, bool)>> = vec![None; n];
@@ -176,7 +180,8 @@ fn regex_stream_split(re: &Regex, text: &str, range: Range<usize>) -> Vec<Prefix
 
 /// See [`PreTokenizer::piece_can_hold`], for one Isolated regex split.
 fn regex_piece_can_hold(re: &Regex, text: &str, partial: bool) -> bool {
-    let chars: Vec<char> = text.chars().collect();
+    let mut chars: Vec<char> = Vec::with_capacity(text.len());
+    chars.extend(text.chars());
     let n = chars.len();
     let (ends, certain) = re.stream_match(&chars, 0);
     // A match piece that continues, or ends exactly at the end.
