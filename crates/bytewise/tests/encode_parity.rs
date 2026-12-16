@@ -151,3 +151,23 @@ fn stablelm2() {
 fn falcon() {
     check("falcon");
 }
+
+#[test]
+fn gemma2() {
+    check("gemma2");
+}
+
+#[test]
+fn gemma3() {
+    check("gemma3");
+}
+
+#[test]
+fn deepseek_v3() {
+    check("deepseek_v3");
+}
+
+#[test]
+fn mistral_nemo() {
+    check("mistral_nemo");
+}
