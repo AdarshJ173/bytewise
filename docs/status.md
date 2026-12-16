@@ -18,6 +18,11 @@ what to do next, in priority order. Update it with each milestone.
   Space; loads `web/bytewise.js` and `web/bytewise.wasm` from jsDelivr at a
   pinned commit, so republish `index.html` with a new SHA after changing them).
 * **Report**: `docs/report.md`; experiments and results in `experiments/`.
+* **Paper**: `paper/bytewise.tex` (IEEE format) and `paper/bytewise.pdf`;
+  web version built by `site/build.py` and published on the `gh-pages`
+  branch (https://adarshj173.github.io/bytewise/). Rebuild both after
+  changing results: `python paper/figures/make_figures.py`, `latexmk -pdf`,
+  `python site/build.py`, then push `_site/` to `gh-pages`.
 
 ## Measured
 
@@ -27,7 +32,7 @@ what to do next, in priority order. Update it with each milestone.
   prompt diverges, at 4 to 13 times the model calls.
 * XGLM cannot produce 31% of Korean and 40% of Chinese UD sentences.
 * Cold joint next-byte cover, GPT-2, "Hello world, this is a": 1.68e9
-  instructions at the start of the performance work, 0.81e9 now (callgrind;
+  instructions at the start of the performance work, 0.60e9 now (callgrind;
   `ir.sh`-style measurement in the commit messages). Warm: about 20 ms.
 
 ## Next, in order
@@ -42,7 +47,7 @@ what to do next, in priority order. Update it with each milestone.
      regex VM state, instead of one split per signature (the signature trie
      and the monotonicity argument are already in `cover.rs`).
    * Reuse `stream_match` results across hold checks that share a head.
-2. **Finish the multilingual runs** still pending: XGLM hi/ar/tr/fi
+2. **Finish the multilingual runs** still pending: XGLM ar/tr/fi (hi is done)
    (`experiments/run_pbp.sh xglm facebook/xglm-564M data/tokenizers/xglm.json 2 hi ar tr fi`)
    and GPT-2 heal-k for de/fr (`--heal-k 1 2 3`, output in
    `experiments/results/healk/`). Then `python experiments/summarize.py` and
