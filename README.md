@@ -147,12 +147,30 @@ for b in &cover.branches {
 `bytewise::lm::ByteLm` wraps any `TokenLm` with next-byte distributions,
 prefix probabilities and healing.
 
+### JavaScript (browser or Node)
+
+```js
+import { Bytewise, ByteLM } from "./web/bytewise.js";
+
+const bw = await Bytewise.load(wasmBytes, tokenizerJsonText);   // web/bytewise.wasm
+// forward(ids) -> Float32Array of logits, [ids.length, vocab], e.g. transformers.js
+const lm = new ByteLM(bw, forward, 50256, 50257);
+const { probs } = await lm.nextByte("The capital of Fra");      // Float64Array(256)
+const text = await lm.generate("The capital of Fra", 32, 0.7);  // bytes
+```
+
+`web/build.sh` rebuilds the module; `web/index.html` is the demo page.
+
 ## Layout
 
 ```text
 crates/bytewise      core: tokenizers, streaming pretokenizers, covers, byte LM
 crates/bytewise-cli  the `bytewise` command
 crates/bytewise-py   Python bindings (PyO3) and bytewise.torch
+crates/bytewise-capi C ABI (include/bytewise.h)
+crates/bytewise-wasm WebAssembly build (plain linear-memory ABI)
+web/                 JavaScript ByteLM and the browser demo
+demo/                Gradio demo (server-side)
 experiments/         prompt-boundary experiments and results
 docs/research/       theory and literature notes
 tools/               fixture and tokenizer fetchers
@@ -163,6 +181,8 @@ tools/               fixture and tokenizer fetchers
 ```console
 python tools/fetch_tokenizers.py      # real tokenizers into data/tokenizers
 cargo test --workspace --release
+pytest crates/bytewise-py/tests       # after maturin build + pip install
+web/build.sh                          # WebAssembly build and its Node test
 ```
 
 ## License
