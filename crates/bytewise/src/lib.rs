@@ -15,6 +15,7 @@
 #![allow(clippy::single_range_in_vec_init)]
 
 pub mod added;
+pub mod audit;
 pub mod boundary;
 pub mod bpe;
 pub mod bytelevel;

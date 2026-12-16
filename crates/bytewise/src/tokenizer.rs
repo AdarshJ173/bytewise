@@ -332,6 +332,14 @@ impl Tokenizer {
         self.eos
     }
 
+    /// Added tokens, matched on raw text and on normalized text.
+    pub fn added_tokens(&self) -> impl Iterator<Item = &crate::added::AddedToken> {
+        self.added_raw
+            .tokens()
+            .iter()
+            .chain(self.added_norm.tokens())
+    }
+
     /// Splits raw text on added tokens and normalizes the text in between.
     pub fn segments(&self, text: &str) -> Vec<NormSegment> {
         let mut out = Vec::new();
