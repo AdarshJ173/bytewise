@@ -189,7 +189,19 @@ struct Cache {
     /// computed, `SIG_NONE` if the surface is not valid UTF-8.
     tok_sig: Vec<u32>,
     tok_sig_ids: FxHashMap<Vec<u32>, u32>,
+    /// (signature of the open piece's text before a token, piece structure)
+    /// -> interned id, for [`Coverer::head_id`].
+    heads: FxHashMap<(Vec<u32>, Vec<usize>), u32>,
+    /// (head id, token signature id) -> can the open piece hold the token.
+    /// Persists across calls, so a warm next-byte cover does one lookup per
+    /// candidate token instead of a pretokenizer run per signature.
+    hold_tok: FxHashMap<(u32, u32), bool>,
 }
+
+/// Entries the memo tables may hold before they are cleared. A warm
+/// next-byte cover adds up to one entry per vocabulary entry to `pairs` and
+/// `hold_tok`; this keeps memory to a few hundred MB on long texts.
+const CACHE_LIMIT: usize = 8_000_000;
 
 const SIG_UNSET: u32 = u32::MAX;
 const SIG_NONE: u32 = u32::MAX - 1;
@@ -303,6 +315,12 @@ impl<'a> Coverer<'a> {
     /// after `h.open`) entirely: some continuation keeps `prefix[h.open..]`
     /// and `tail` in one piece, with the other pieces of `h` unchanged.
     fn piece_can_hold(&self, prefix: &[u8], h: &PrefixSplit, tail: &[u8]) -> bool {
+        self.piece_can_hold_with(prefix, h, tail, true)
+    }
+
+    /// [`Self::piece_can_hold`], optionally without the `hold` memo (for
+    /// callers that memoize on a smaller key).
+    fn piece_can_hold_with(&self, prefix: &[u8], h: &PrefixSplit, tail: &[u8], memo: bool) -> bool {
         let Some(pre) = self.tok.pretokenizer() else {
             return true;
         };
@@ -332,8 +350,10 @@ impl<'a> Coverer<'a> {
             structure.push(char_at(r.end));
         }
         let key = (self.signature(pre, complete), partial, structure);
-        if let Some(&ok) = self.cache.borrow().hold.get(&key) {
-            return ok;
+        if memo {
+            if let Some(&ok) = self.cache.borrow().hold.get(&key) {
+                return ok;
+            }
         }
         let fast = if want.is_empty() && o == 0 {
             pre.piece_can_hold(complete, partial)
@@ -356,7 +376,9 @@ impl<'a> Coverer<'a> {
                         && g.closed[want.len()] == (o..end))
             })
         });
-        self.cache.borrow_mut().hold.insert(key, ok);
+        if memo {
+            self.cache.borrow_mut().hold.insert(key, ok);
+        }
         ok
     }
 
@@ -390,28 +412,61 @@ impl<'a> Coverer<'a> {
         (id != SIG_NONE).then_some(id)
     }
 
+    /// Clears the memo tables that grow with the text once they exceed
+    /// [`CACHE_LIMIT`] entries. Per-token and per-character tables stay.
+    fn trim_cache(&self) {
+        let mut c = self.cache.borrow_mut();
+        if c.pairs.len() + c.hold.len() + c.hold_tok.len() > CACHE_LIMIT {
+            c.pairs = FxHashMap::default();
+            c.hold = FxHashMap::default();
+            c.hold_tok = FxHashMap::default();
+            c.heads = FxHashMap::default();
+        }
+    }
+
+    /// Interned id of the text of the open piece of `h` before offset `i`
+    /// of the open part, with the piece structure: together with a token's
+    /// signature it determines [`Self::piece_can_hold`] for
+    /// `tail = u[..i] · surface(t)`. `None` if that text is not valid UTF-8
+    /// or there is no pretokenizer.
+    fn head_id(&self, prefix: &[u8], h: &PrefixSplit, i: usize) -> Option<u32> {
+        let pre = self.tok.pretokenizer()?;
+        let head = std::str::from_utf8(&prefix[h.anchor..h.open + i]).ok()?;
+        let char_at = |byte: usize| head[..byte].chars().count();
+        let mut structure = vec![char_at(h.open - h.anchor)];
+        for r in h.closed.iter().filter(|r| r.start >= h.anchor) {
+            structure.push(char_at(r.start - h.anchor));
+            structure.push(char_at(r.end - h.anchor));
+        }
+        let key = (self.signature(pre, head), structure);
+        let mut c = self.cache.borrow_mut();
+        let n = c.heads.len() as u32;
+        Some(*c.heads.entry(key).or_insert(n))
+    }
+
     /// [`Self::piece_can_hold`] for `tail = u[..i] · surface(t)`, memoized
-    /// in `local` on `(i, signature of t)`: with the text before the token
-    /// fixed and valid UTF-8, the answer depends only on the token's
-    /// character signatures.
-    #[allow(clippy::too_many_arguments)]
+    /// across calls on `(head, signature of t)` (see [`Self::head_id`]).
     fn token_can_hold(
         &self,
         prefix: &[u8],
         h: &PrefixSplit,
-        i: usize,
-        head_valid: bool,
+        head: Option<u32>,
         t: TokenId,
         tail: &[u8],
-        local: &mut FxHashMap<(usize, u32), bool>,
     ) -> bool {
-        let sig = if head_valid { self.token_sig(t) } else { None };
-        match sig {
-            Some(sig) => *local
-                .entry((i, sig))
-                .or_insert_with(|| self.piece_can_hold(prefix, h, tail)),
-            None => self.piece_can_hold(prefix, h, tail),
+        let key = match head {
+            Some(hid) => self.token_sig(t).map(|sig| (hid, sig)),
+            None => None,
+        };
+        let Some(key) = key else {
+            return self.piece_can_hold(prefix, h, tail);
+        };
+        if let Some(&ok) = self.cache.borrow().hold_tok.get(&key) {
+            return ok;
         }
+        let ok = self.piece_can_hold_with(prefix, h, tail, false);
+        self.cache.borrow_mut().hold_tok.insert(key, ok);
+        ok
     }
 
     /// Adds the cover of the open piece of `h` to `out`, as (tokens before
@@ -440,14 +495,12 @@ impl<'a> Coverer<'a> {
         let lo = u.len().saturating_sub(vocab.max_surface_len());
         let mut buf = Vec::with_capacity(u.len() + vocab.max_surface_len());
         let hi = if beyond { u.len() + 1 } else { u.len() };
-        let mut local = FxHashMap::default();
-        let head_valid = |i: usize| std::str::from_utf8(&prefix[h.anchor..h.open + i]).is_ok();
         for i in lo..hi {
             let base = self.encode_pc(&u[..i]);
             if i > 0 && base.is_empty() {
                 continue;
             }
-            let valid = head_valid(i);
+            let head = self.head_id(prefix, h, i);
             let mut next = Vec::new();
             vocab.trie().extensions_of(&u[i..], |t, len| {
                 if beyond && i + len == u.len() {
@@ -457,7 +510,7 @@ impl<'a> Coverer<'a> {
                 buf.extend_from_slice(&u[..i]);
                 buf.extend_from_slice(vocab.surface(t));
                 if self.extends(&ctx, i, &base, t, &buf)
-                    && self.token_can_hold(prefix, h, i, valid, t, &buf, &mut local)
+                    && self.token_can_hold(prefix, h, head, t, &buf)
                 {
                     next.push(t);
                 }
@@ -469,10 +522,10 @@ impl<'a> Coverer<'a> {
         if self.tok.model().whole_piece_shortcut() {
             // The whole (continued) piece may be a single vocabulary entry.
             let mut next = Vec::new();
-            let valid = head_valid(0);
+            let head = self.head_id(prefix, h, 0);
             vocab.trie().extensions_of(u, |t, len| {
                 if !(beyond && len == u.len())
-                    && self.token_can_hold(prefix, h, 0, valid, t, vocab.surface(t), &mut local)
+                    && self.token_can_hold(prefix, h, head, t, vocab.surface(t))
                 {
                     next.push(t);
                 }
@@ -513,6 +566,7 @@ impl<'a> Coverer<'a> {
     }
 
     fn cover_impl(&self, prefix: &[u8], beyond: bool) -> Result<Cover, CoverError> {
+        self.trim_cache();
         let complete = match std::str::from_utf8(prefix) {
             Ok(s) => s,
             Err(e) if e.error_len().is_none() => {
