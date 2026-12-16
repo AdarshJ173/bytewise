@@ -79,6 +79,33 @@ def main() -> None:
             )
     print()
     nfd_section(root)
+    ensemble_section(root)
+
+
+def ensemble_section(root: Path) -> None:
+    rows = []
+    for f in sorted(root.glob("ensemble*.jsonl")):
+        head = json.loads(f.read_text().splitlines()[0])
+        for lang, d in head.get("langs", {}).items():
+            rows.append((head["models"], lang, d))
+    if not rows:
+        return
+    print("## Byte-level ensembles across tokenizers\n")
+    print(
+        "Bits per UTF-8 byte of UD sentences (`experiments/byte_ensemble.py`). Each model is "
+        "made byte-level with covers; *Bayes* weights models by their posterior on the text so "
+        "far, *linear* averages with fixed equal weights, *fixed share* lets the weights "
+        "switch between models (alpha 0.02).\n"
+    )
+    print("| models | lang | n | best single | Bayes | linear | fixed share |")
+    print("|---|---|---|---|---|---|---|")
+    for models, lang, d in rows:
+        best = min(models, key=lambda m: d[m])
+        print(
+            f"| {' + '.join(models)} | {lang} | {d['n']} | {d[best]:.3f} ({best}) | "
+            f"{d['bayes']:.3f} | {d['linear']:.3f} | {d['fixed_share']:.3f} |"
+        )
+    print()
 
 
 def nfd_section(root: Path) -> None:
