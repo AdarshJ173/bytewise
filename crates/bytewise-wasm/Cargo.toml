@@ -1,0 +1,15 @@
+[package]
+name = "bytewise-wasm"
+description = "WebAssembly build of bytewise for browsers: a plain C-style ABI over linear memory, no JS glue generator."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+publish = false
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+bytewise = { path = "../bytewise" }
