@@ -180,6 +180,60 @@ byte at offset `|p|` gives every `cover(p·b)`; the prefix-free property holds
 within each group. Sequences whose next byte would make the text invalid
 UTF-8 are dropped.
 
+## 5d. The normalization boundary
+
+Covers live in the normalized space. For a raw prompt `s` the event to score
+is `E(s) = {N(s·x) : x}`, the normalized texts some raw text starting with `s`
+maps to. If `N(s·x)` always starts with `N(s)` (the normalizer is
+*prefix-stable* for `s`) then `E(s)` is the prefix event of `N(s)` and covers
+apply directly. Prepend, single-character Replace, left Strip and
+StripAccents are prefix-stable; so are NFD and NFKD when `N(s)` ends in a
+starter; Lowercase is unless the prompt contains a sigma (final-sigma
+context).
+
+**NFC is not.** Write `s = head · tail` where `tail` starts at the last
+character `c` with canonical combining class 0 and `NFC_QC(c) = Yes`. Nothing
+before `c` composes with or reorders around it, so
+`NFC(s·x) = NFC(head) · NFC(tail·x)`. Let `d = NFC(tail)`.
+
+*Exact case.* If `d` is one character whose canonical decomposition `D(d)`
+contains no combining marks (every character of it is a starter), then the
+first character of `NFC(tail·x)` is `d` or an NFC-stable character `e` with
+`D(e)` a proper extension of `D(d)`; marks after `D(d)` cannot reorder past
+its last starter, and composition only grows the first character. Every such
+`e` occurs, for `x = D(e)` minus `D(d)`. The first characters are distinct, so
+the events "normalized text starts with `NFC(head)·e`" are disjoint and
+
+```text
+P(E(s)) = Σ_{e ∈ {d} ∪ ext(d)} P(normalized text starts with NFC(head) · e)
+```
+
+For `d = e` the alternatives are about 40 accented letters; for a Hangul
+leading jamo, the 588 syllables it starts; for an LV syllable, the 27 LVT
+syllables that extend it; for punctuation, CJK and most letters, `d` alone.
+
+*Lower bound.* If `D(d)` contains marks (the prompt ends in an accented
+letter), later marks of lower combining class can reorder before them, and
+the first character can absorb a different subset of marks (`é` followed by
+U+0323 normalizes to `ẹ` + U+0301). Then `E(s)` is not a finite union of
+prefix events. `NFC(s)` alone is a subset of it, so its probability is a
+lower bound; the missing mass is that of texts where an accented letter is
+directly followed by a combining mark that does not compose with it.
+
+*Computing the sum.* The alternatives are prefix-free byte strings sharing
+the prefix `NFC(head)`. Walking their trie costs one next-byte distribution
+per branching node, about 8 for `e` and 12 for a leading jamo, instead of one
+cover per alternative (`ByteLM.prefix_set_logprob`).
+
+*Checks.* `boundary::tests::brute_force_partition` enumerates prompts and
+continuations of up to three characters over an alphabet of starters,
+combining marks of different classes, Hangul jamo and Oriya two-part vowels,
+and checks that the alternatives are prefix-free, that every `NFC(s·x)`
+starts with exactly one of them when the result is flagged exact (at most
+one otherwise), and that each alternative is reached.
+`tests/prompt_boundary.rs` repeats the partition check through the full
+pipeline of eight real tokenizers.
+
 ## 6. Verification
 
 * `tests/cover_oracle.rs`: brute force over every string of up to 7 chars
