@@ -211,6 +211,7 @@ off one token and constrains the next token to extend the removed text.
 | XGLM-564M | en | 140 | 6.62 | 2.59 | **2.11** | 58% |
 | XGLM-564M | de | 138 | 5.75 | 2.02 | **1.51** | 67% |
 | XGLM-564M | fr | 130 | 7.23 | 2.27 | **1.80** | 62% |
+| XGLM-564M | ru | 138 | 2.11 | 0.64 | **0.49** | 86% |
 
 XGLM is a SentencePiece Unigram model. To our knowledge these are the first
 exact byte-level results for a Unigram model. At cuts that fall on the text's
@@ -281,6 +282,25 @@ joint next-byte cover p50 77 ms (1.7 branches, about 51,000 leaves). The
 next-byte cost is dominated by pretokenizer checks for new contexts. Warm
 contexts take 20 ms. Model calls: one per off-path branch, which is
 0.2 for prefixes and 0.5 for next-byte distributions on GPT-2.
+
+### 5.5 Ensembles across tokenizers
+
+Covers put models with different vocabularies on one byte-level scale, so
+they can be mixed byte by byte (`experiments/byte_ensemble.py`,
+`bytewise.ensemble.ByteMixture`). GPT-2, SmolLM2-135M and XGLM-564M, 20 UD
+sentences per language, bits per UTF-8 byte:
+
+| lang | GPT-2 | SmolLM2 | XGLM | Bayes | linear | fixed share |
+|---|---|---|---|---|---|---|
+| en | 1.504 | 1.542 | 1.510 | 1.453 | 1.454 | **1.444** |
+| de | 2.809 | 2.345 | **1.530** | 1.551 | 1.860 | 1.564 |
+| fr | 2.343 | 1.929 | **1.310** | 1.327 | 1.598 | 1.343 |
+
+When the models are close (English) the mixture beats each of them by
+0.05 bpb. When one dominates (XGLM, the only multilingual model, on German
+and French) the posterior moves to it and the mixture pays about 0.02 bpb for
+the bytes spent learning that. Linear averaging with fixed equal weights
+pays far more. None of this needs a shared vocabulary.
 
 ## 6. Implementation
 
