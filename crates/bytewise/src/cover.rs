@@ -271,12 +271,31 @@ impl<'a> Coverer<'a> {
                         return ok;
                     }
                     let v = self.tok.vocab();
+                    let alone = |x: TokenId| {
+                        if let Some(&ok) = self.cache.borrow().pairs.get(&(NONE, x)) {
+                            return ok;
+                        }
+                        let ok = m.encode_piece_merges(v.surface(x)) == [x];
+                        self.cache.borrow_mut().pairs.insert((NONE, x), ok);
+                        ok
+                    };
                     let ok = if p == NONE {
-                        m.encode_piece_merges(v.surface(t)) == [t]
+                        alone(t)
                     } else {
-                        let mut pair = v.surface(p).to_vec();
-                        pair.extend_from_slice(v.surface(t));
-                        m.encode_piece_merges(&pair) == [p, t]
+                        // [p, t] is canonical only if t is alone; for tokens
+                        // that are, walk the merge trees instead of merging.
+                        let fast = if !alone(t) {
+                            Some(false)
+                        } else if alone(p) {
+                            m.pair_valid(p, t)
+                        } else {
+                            None
+                        };
+                        fast.unwrap_or_else(|| {
+                            let mut pair = v.surface(p).to_vec();
+                            pair.extend_from_slice(v.surface(t));
+                            m.encode_piece_merges(&pair) == [p, t]
+                        })
                     };
                     self.cache.borrow_mut().pairs.insert((p, t), ok);
                     return ok;
