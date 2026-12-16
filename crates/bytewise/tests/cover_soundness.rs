@@ -165,6 +165,26 @@ fn falcon() {
     check("falcon", 6, 300);
 }
 
+#[test]
+fn gemma2() {
+    check("gemma2", 6, 300);
+}
+
+#[test]
+fn gemma3() {
+    check("gemma3", 6, 300);
+}
+
+#[test]
+fn deepseek_v3() {
+    check("deepseek_v3", 6, 300);
+}
+
+#[test]
+fn mistral_nemo() {
+    check("mistral_nemo", 6, 300);
+}
+
 /// The model-specific fast paths give the same covers as full re-encoding.
 fn fast_matches_reference(name: &str, texts: usize, per_text: usize) {
     let Some(tok) = common::load(name) else {

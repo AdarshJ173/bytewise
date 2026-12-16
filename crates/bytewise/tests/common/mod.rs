@@ -66,4 +66,8 @@ pub const HUB: &[&str] = &[
     "mistral",
     "stablelm2",
     "falcon",
+    "gemma2",
+    "gemma3",
+    "deepseek_v3",
+    "mistral_nemo",
 ];
