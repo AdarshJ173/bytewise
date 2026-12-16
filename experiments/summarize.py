@@ -78,6 +78,40 @@ def main() -> None:
                 f"{bits('naive_p'):.2f} | {bits('healed_p'):.2f} | {bits('exact_p'):.2f} |"
             )
     print()
+    nfd_section(root)
+
+
+def nfd_section(root: Path) -> None:
+    files = sorted(root.glob("*_nfd.jsonl"))
+    if not files:
+        return
+    print("## Decomposed (NFD) input under an NFC tokenizer\n")
+    print(
+        "Next-character bits at character cuts of NFD text (`experiments/nfd_boundary.py`). "
+        "*Affected* cuts are those where `normalize(prompt)` is not a prefix of the normalized "
+        "text. *Naive* is `log P(N(s+c)) - log P(N(s))`; a negative value means a "
+        "\"probability\" above one. *Exact* uses `prompt_logprob`; where the prompt ends in "
+        "a combining mark it is a lower bound on the probability (an upper bound on bits), "
+        "and the *exact* column counts cuts with no such bound.\n"
+    )
+    print("| model | lang | cuts | affected | naive bits | exact bits | naive > 1 | exact |")
+    print("|---|---|---|---|---|---|---|---|")
+    for f in files:
+        rows = [json.loads(l) for l in f.read_text().splitlines()]
+        model = f.stem.removesuffix("_nfd")
+        for lang in dict.fromkeys(r["lang"] for r in rows):
+            for aff in (True, False):
+                g = [r for r in rows if r["lang"] == lang and r["affected"] == aff]
+                if not g:
+                    continue
+                mean = lambda k: sum(r[k] for r in g) / len(g)
+                over = sum(r["naive_bits"] < 0 for r in g)
+                ex = sum(r["exact"] for r in g)
+                print(
+                    f"| {model} | {lang} | {len(g)} | {'yes' if aff else 'no'} | "
+                    f"{mean('naive_bits'):.2f} | {mean('exact_bits'):.2f} | {over} | {ex} |"
+                )
+    print()
 
 
 if __name__ == "__main__":
