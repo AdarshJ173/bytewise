@@ -75,6 +75,31 @@ def healed_next_byte(model, ctx, last, surfaces, fb, n_vocab) -> np.ndarray:
     return out / z if z > 0 else out
 
 
+def backoff_next_byte(model, ctx, r, surfaces, by_surface, fb, n_vocab, prune=1e-7, w=1.0) -> np.ndarray:
+    """Multi-token healing (token alignment): the prompt's last k tokens were
+    removed, leaving the text ``r``. Generation must reproduce ``r`` with any
+    token path (not only the canonical one) and the next byte is the first
+    one past ``r``. Paths whose probability falls below ``prune`` are
+    dropped. Returns unnormalized next-byte masses."""
+    p = next_token_probs(model, ctx, n_vocab)
+    out = np.zeros(256)
+    for t in range(n_vocab):
+        s = surfaces[t]
+        if len(s) > len(r) and s[: len(r)] == r:
+            out[s[len(r)]] += p[t]
+    for j in range(1, len(r) + 1):
+        for t in by_surface.get(r[:j], ()):
+            if p[t] * w < prune:
+                continue
+            if j == len(r):
+                out += p[t] * naive_next_byte(model, ctx + [t], fb, n_vocab)
+            else:
+                out += p[t] * backoff_next_byte(
+                    model, ctx + [t], r[j:], surfaces, by_surface, fb, n_vocab, prune, w * p[t]
+                )
+    return out
+
+
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--model", required=True)
@@ -89,6 +114,13 @@ def main() -> None:
         "--threads", type=int, default=None, help="torch threads; use 1 when running several jobs at once"
     )
     ap.add_argument("--out", default=None)
+    ap.add_argument(
+        "--heal-k",
+        type=int,
+        nargs="*",
+        default=[],
+        help="also score multi-token healing backing off k tokens (any token path)",
+    )
     args = ap.parse_args()
     if args.threads:
         torch.set_num_threads(args.threads)
@@ -100,6 +132,10 @@ def main() -> None:
     fb = first_byte_table(tok)[:n_vocab]
     surfaces = [tok.token_bytes(t) for t in range(n_vocab)]
     blm = ByteLM(model, tok, prompt=[args.bos], batch_size=8)
+    by_surface: dict = {}
+    for t, sf in enumerate(surfaces):
+        if sf:
+            by_surface.setdefault(sf, []).append(t)
 
     lines = [l.strip() for l in Path(args.ud, f"{args.lang}.txt").read_text().splitlines() if l.strip()]
     rng.shuffle(lines)
@@ -130,6 +166,15 @@ def main() -> None:
             naive = naive_next_byte(model, pids, fb, n_vocab)
             healed = healed_next_byte(model, pids[:-1], pids[-1], surfaces, fb, n_vocab)
             exact = np.exp(blm.next_byte_logprobs(prefix)[:256])
+            extra = {}
+            for k in args.heal_k:
+                # Back off at most the whole prompt (keeping BOS).
+                kk = min(k, len(pids) - 1)
+                r = b"".join(surfaces[t] for t in pids[len(pids) - kk :])
+                hk = backoff_next_byte(model, pids[: len(pids) - kk], r, surfaces, by_surface, fb, n_vocab)
+                hk = hk / hk.sum() if hk.sum() > 0 else hk
+                extra[f"heal{k}_p"] = float(hk[true_b])
+                extra[f"heal{k}_top"] = int(hk.argmax()) == true_b
             rows.append(
                 {
                     "lang": args.lang,
@@ -144,6 +189,7 @@ def main() -> None:
                     "healed_top": int(healed.argmax()) == true_b,
                     "exact_top": int(exact.argmax()) == true_b,
                     "exact_mass": float(exact.sum()),
+                    **extra,
                 }
             )
         blm.clear_cache()
