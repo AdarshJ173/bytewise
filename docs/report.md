@@ -246,20 +246,31 @@ in Turkish (`experiments/results/norm_boundary.md`). Even where it is a
 prefix, the naive event can be wrong. After a standalone Hangul consonant,
 the naive prefix excludes every syllable that consonant starts.
 
-*Next character on NFD text* (Qwen2.5-0.5B, `experiments/nfd_boundary.py`):
+*Next character on NFD text* (Qwen2.5-0.5B, `experiments/nfd_boundary.py`,
+up to three affected and as many unaffected cuts per sentence):
 
-| lang | cuts | affected | naive bits | exact bits | naive "probability" > 1 |
+| lang | affected cuts | naive "probability" > 1 | exact bits (affected) | unaffected: naive bits | unaffected: exact bits |
 |---|---|---|---|---|---|
-| ko | 30 | yes | −14.75 | **2.10** | 26 |
-| ko | 30 | no | 20.53 | **2.53** | 0 |
-| fr | 20 | yes | −2.21 | ≤ **1.49** | 11 |
-| el | 30 | yes | −2.02 | ≤ **1.32** | 20 |
+| ko | 30 | 26 | **2.10** | 20.53 | **2.53** |
+| fr | 20 | 11 | ≤ **1.49** | 1.98 | **1.22** |
+| el | 30 | 20 | ≤ **1.32** | 2.64 | **2.09** |
+| tr | 18 | 9 | ≤ 4.11 | 3.19 | **3.06** |
+| yo | 29 | 11 | ≤ 4.54 | 3.11 | **2.86** |
+| de | 15 | 8 | ≤ 2.33 | 2.13 | 2.14 |
 
-The naive conditional subtracts the log-probabilities of two events that
-are not nested, and gives "probabilities" up to 2^22 on Korean. The exact
-conditional is a proper distribution. On French and Greek the prompt ends in
-an accented letter, where §3.5 gives a lower bound, so the exact column is
-an upper bound on bits.
+The naive conditional `log P(N(s+c)) − log P(N(s))` subtracts the
+log-probabilities of two events that are not nested. In 85 of 142 affected
+cuts it exceeds probability one, by up to 2^22 on Korean, so its mean over
+affected cuts is meaningless and not shown. The exact conditional is a
+proper distribution. Where the prompt ends in an accented letter, §3.5
+gives a lower bound on the probability, so the bits are an upper bound
+(marked ≤). Korean prompts end in jamo, which are exact.
+
+Even at *unaffected* cuts, where `N(s)` is a prefix of the normalized text,
+the naive event is wrong when the prompt ends in a character that can still
+compose. On Korean the next jamo costs 20.5 bits naive against 2.5 exact,
+because the naive prefix ends in a standalone jamo and excludes every
+syllable it starts.
 
 ### 5.4 Cost
 
