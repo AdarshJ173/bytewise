@@ -18,7 +18,7 @@ byte-level BPE, SentencePiece BPE with byte fallback and SentencePiece Unigram
 models, real multi-stage pretokenizers with lookahead, vocabularies that
 cannot produce some bytes, and Unicode NFC normalizers. Covers are checked
 against a brute-force oracle on synthetic tokenizers and for soundness on
-every prefix of a multilingual text set for 20 real tokenizers. In
+every prefix of a multilingual text set for 24 real tokenizers. In
 experiments with GPT-2 on 11 languages and XGLM on 3, naive tokenization of a
 prompt cut mid-token costs 5.8 to 9.6 bits on the true next byte in 12 of the
 14 model-language pairs, where exact covers cost 0.9 to 4.4. One-token *token healing* recovers most of the gap,
@@ -68,7 +68,7 @@ not Python research code.
    prefixes a raw prompt allows is a finite, computable union whenever the
    prompt's last normalization segment composes to a mark-free character,
    and a lower bound otherwise (§3.5).
-3. Verification against brute force and on 20 real tokenizers (§4).
+3. Verification against brute force and on 24 real tokenizers (§4).
 4. Measurements across 11 languages of the prompt boundary problem, of when
    token healing fails, and of the normalization boundary (§5).
 5. A native implementation: Rust core, PyO3 bindings with a PyTorch adapter
@@ -170,15 +170,16 @@ event is exact. Proof sketch and checks are in `covering.md` §5d.
   given length, the cover equals the set computed by encoding all strings up
   to a length bound and taking shortest covering prefixes. No sequence is
   missing and none is extra.
-- **Soundness on 20 real tokenizers** (`tests/cover_soundness.rs`): GPT-2,
+- **Soundness on 24 real tokenizers** (`tests/cover_soundness.rs`): GPT-2,
   Llama 2 and 3, Qwen 2.5 and 3, XGLM, BLOOM, SmolLM2, Pythia, OLMo 2,
-  StarCoder2, DeepSeek Coder, Granite 3, Phi-2, Phi-3, Mistral 7B, StableLM
-  2, Falcon, and two Unigram fixtures. On every character prefix of a
+  StarCoder2, DeepSeek Coder, DeepSeek-V3, Granite 3, Phi-2, Phi-3, Mistral
+  7B, Mistral-Nemo, Gemma 2 and 3, StableLM 2, Falcon, and two Unigram
+  fixtures. Gemma 3 covers reach 139,000 leaves. On every character prefix of a
   multilingual set (about 7,000 prefixes per tokenizer), every cover sequence
   is canonical, reaches past the prefix and is minimal, and the text's own
   encoding is covered.
 - **Encoding parity** with HuggingFace `tokenizers` on a 1,193-text
-  multilingual fixture for all 20 (`tests/encode_parity.rs`).
+  multilingual fixture for all 24 (`tests/encode_parity.rs`).
 - **Byte LM identities** (`tests/byte_lm.rs`, Python tests): next-byte
   distributions sum to 1 within 2e-8, the chain rule holds, primed and
   unprimed scoring agree, and the trie walk of §3.5 equals the direct sum.
