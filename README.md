@@ -50,8 +50,20 @@ tokenization of the prompt's end together with the continuation.
   tokens diverge from the text's own encoding by one token. In 21% of
   English mid-token cuts they diverge by two or more; there healing costs
   2.88 bits per next byte against 0.49 exact (GPT-2).
-* **A native core.** Rust, with Python (PyO3), C and command-line interfaces,
-  so inference engines can embed it.
+* **Multi-token healing, measured.** Backing off k tokens and summing over
+  every token path matches the exact answer once k reaches the divergence,
+  at 4 to 13 times the model calls, and k must be guessed in advance.
+* **What a vocabulary cannot say.** Characters without a token give
+  probability 0, exactly; prompting hides them behind `<unk>`. 31% of Korean
+  and 40% of Chinese UD sentences contain one for XGLM. `bytewise audit`
+  reports such characters, missing bytes and normalizer hazards per
+  tokenizer.
+* **A native core.** Rust, with Python (PyO3), C, command-line and
+  WebAssembly interfaces, so inference engines and web pages can embed it.
+
+**Try it in the browser:** [huggingface.co/spaces/AAJ007/bytewise](https://huggingface.co/spaces/AAJ007/bytewise)
+runs the WebAssembly core next to GPT-2 (transformers.js) and shows naive and
+exact next-byte predictions side by side. Nothing runs on a server.
 * **Verified.** Covers are checked against a brute-force oracle on synthetic
   tokenizers (no missing and no extra sequences) and for soundness on 24 real
   tokenizers. Next-byte distributions sum to 1 within 2e-8.
