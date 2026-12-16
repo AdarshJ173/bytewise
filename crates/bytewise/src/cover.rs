@@ -330,16 +330,16 @@ impl<'a> Coverer<'a> {
             char_sig, sig_ids, ..
         } = &mut *cache;
         let mut buf = Vec::new();
-        text.chars()
-            .map(|c| {
-                *char_sig.entry(c).or_insert_with(|| {
-                    buf.clear();
-                    pre.char_signature(c, &mut buf);
-                    let n = sig_ids.len() as u32;
-                    *sig_ids.entry(buf.clone()).or_insert(n)
-                })
+        let mut sig = Vec::with_capacity(text.len());
+        sig.extend(text.chars().map(|c| {
+            *char_sig.entry(c).or_insert_with(|| {
+                buf.clear();
+                pre.char_signature(c, &mut buf);
+                let n = sig_ids.len() as u32;
+                *sig_ids.entry(buf.clone()).or_insert(n)
             })
-            .collect()
+        }));
+        sig
     }
 
     /// Whether the open piece of `h` can extend to contain `tail` (bytes
@@ -374,15 +374,17 @@ impl<'a> Coverer<'a> {
         let o = h.open - h.anchor;
         // Splitting only depends on character signatures, so memoize on the
         // signature string and the piece structure (in char indices).
-        let char_at = |byte: usize| complete[..byte].chars().count();
-        let mut structure = vec![char_at(o)];
-        for r in &want {
-            structure.push(char_at(r.start));
-            structure.push(char_at(r.end));
-        }
-        let key = (self.signature(pre, complete), partial, structure);
-        if memo {
-            if let Some(&ok) = self.cache.borrow().hold.get(&key) {
+        let key = memo.then(|| {
+            let char_at = |byte: usize| complete[..byte].chars().count();
+            let mut structure = vec![char_at(o)];
+            for r in &want {
+                structure.push(char_at(r.start));
+                structure.push(char_at(r.end));
+            }
+            (self.signature(pre, complete), partial, structure)
+        });
+        if let Some(key) = &key {
+            if let Some(&ok) = self.cache.borrow().hold.get(key) {
                 return ok;
             }
         }
@@ -406,7 +408,7 @@ impl<'a> Coverer<'a> {
             pre.split_prefix_continuing(complete).iter().any(fits)
                 || (!partial && pre.split_prefix_ended(complete).iter().any(fits))
         });
-        if memo {
+        if let Some(key) = key {
             self.cache.borrow_mut().hold.insert(key, ok);
         }
         ok
