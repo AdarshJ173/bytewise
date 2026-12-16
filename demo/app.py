@@ -9,14 +9,13 @@ from __future__ import annotations
 import html
 import time
 
+import bytewise
 import gradio as gr
 import numpy as np
 import torch
+from bytewise.torch import ByteLM
 from huggingface_hub import hf_hub_download
 from transformers import AutoModelForCausalLM
-
-import bytewise
-from bytewise.torch import ByteLM
 
 MODEL = "openai-community/gpt2"
 BOS = 50256
