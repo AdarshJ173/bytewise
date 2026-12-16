@@ -31,6 +31,11 @@ HUB = {
     "mistral": "mistralai/Mistral-7B-v0.1",
     "stablelm2": "stabilityai/stablelm-2-1_6b",
     "falcon": "tiiuae/falcon-7b",
+    # Ungated mirrors of gated repositories; the tokenizer files are identical.
+    "gemma2": "unsloth/gemma-2-2b",
+    "gemma3": "unsloth/gemma-3-1b-it",
+    "deepseek_v3": "deepseek-ai/DeepSeek-V3",
+    "mistral_nemo": "mistralai/Mistral-Nemo-Base-2407",
 }
 SPM = {
     "unigram_t5fixture": ("T5Tokenizer", "tests/fixtures/test_sentencepiece.model"),
