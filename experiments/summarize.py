@@ -78,6 +78,7 @@ def main() -> None:
                 f"{bits('naive_p'):.2f} | {bits('healed_p'):.2f} | {bits('exact_p'):.2f} |"
             )
     print()
+    healk_section(root)
     nfd_section(root)
     ensemble_section(root)
 
@@ -105,6 +106,41 @@ def ensemble_section(root: Path) -> None:
             f"| {' + '.join(models)} | {lang} | {d['n']} | {d[best]:.3f} ({best}) | "
             f"{d['bayes']:.3f} | {d['linear']:.3f} | {d['fixed_share']:.3f} |"
         )
+    print()
+
+
+def healk_section(root: Path) -> None:
+    files = sorted((root / "healk").glob("*.jsonl"))
+    rows = []
+    for f in files:
+        lines = f.read_text().splitlines()
+        rows += [json.loads(l) for l in lines[1:]]
+    rows = [r for r in rows if "heal1_p" in r and r["exact_mass"] > 0]
+    if not rows:
+        return
+    ks = sorted(int(k[4:-2]) for k in rows[0] if k.startswith("heal") and k.endswith("_p") and k[4:-2].isdigit())
+    print("## Multi-token healing\n")
+    print(
+        "*heal-k* backs off k prompt tokens and sums over every token path that reproduces the "
+        "removed text (paths below 1e-4 of the canonical path's probability are pruned), then "
+        "reads the next byte. Mean bits and mean model calls per cut, GPT-2, "
+        f"{', '.join(f.stem.split('_')[1] for f in files)} pooled (`experiments/results/healk`).\n"
+    )
+    hdr = ["cut", "divergence", "n"] + [f"heal-{k} bits" for k in ks] + ["exact bits"]
+    hdr += [f"heal-{k} calls" for k in ks] + ["exact calls"]
+    print("| " + " | ".join(hdr) + " |")
+    print("|" + "---|" * len(hdr))
+    groups: dict = {}
+    for r in rows:
+        key = ("boundary" if r["at_token_boundary"] else "mid-token", min(r["diverge"], 3))
+        groups.setdefault(key, []).append(r)
+    for (cut, d), g in sorted(groups.items(), key=lambda x: (x[0][0] != "mid-token", x[0][1])):
+        bits = lambda k: sum(-math.log2(max(c[k], 1e-12)) for c in g) / len(g)
+        calls = lambda k: sum(c[k] for c in g) / len(g)
+        vals = [cut, "≥3" if d == 3 else str(d), str(len(g))]
+        vals += [f"{bits(f'heal{k}_p'):.2f}" for k in ks] + [f"{bits('exact_p'):.2f}"]
+        vals += [f"{calls(f'heal{k}_calls'):.1f}" for k in ks] + [f"{calls('exact_calls'):.1f}"]
+        print("| " + " | ".join(vals) + " |")
     print()
 
 
