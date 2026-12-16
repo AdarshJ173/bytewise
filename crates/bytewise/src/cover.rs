@@ -239,6 +239,14 @@ impl<'a> Coverer<'a> {
         self.tok.model().encode_piece_prefix_closed(piece)
     }
 
+    /// Whether the surfaces of `ids` spell `len` bytes. They spell fewer
+    /// when the encoding holds an unknown token (a character no token
+    /// covers): such a sequence decodes to other text, so it is in no cover.
+    fn spells(&self, ids: &[TokenId], len: usize) -> bool {
+        let v = self.tok.vocab();
+        ids.iter().map(|&t| v.surface(t).len()).sum::<usize>() == len
+    }
+
     /// Whether `E(text · surface(t)) == base · [t]`, where `base = E(text)`.
     /// `buf` holds `text · surface(t)`.
     fn extends(&self, ctx: &OpenCtx, i: usize, base: &[TokenId], t: TokenId, buf: &[u8]) -> bool {
@@ -497,7 +505,7 @@ impl<'a> Coverer<'a> {
         let hi = if beyond { u.len() + 1 } else { u.len() };
         for i in lo..hi {
             let base = self.encode_pc(&u[..i]);
-            if i > 0 && base.is_empty() {
+            if i > 0 && (base.is_empty() || !self.spells(&base, i)) {
                 continue;
             }
             let head = self.head_id(prefix, h, i);
@@ -588,6 +596,9 @@ impl<'a> Coverer<'a> {
         // ...and the string equal to the prefix, whose cover is its encoding.
         if !beyond && complete.len() == prefix.len() {
             let mut ids = self.tok.encode_normalized(complete);
+            if !self.spells(&ids, complete.len()) {
+                ids.clear();
+            }
             if let Some(last) = ids.pop() {
                 branches.entry(ids).or_default().push(last);
             }
@@ -596,6 +607,9 @@ impl<'a> Coverer<'a> {
             let mut stem = Vec::new();
             for r in &h.closed {
                 stem.extend(self.tok.model().encode_piece(&prefix[r.clone()]));
+            }
+            if !self.spells(&stem, h.closed.iter().map(|r| r.len()).sum()) {
+                continue;
             }
             if h.open == prefix.len() && !beyond {
                 // The prefix ends exactly at a piece boundary.

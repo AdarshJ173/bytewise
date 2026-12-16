@@ -240,3 +240,28 @@ fn unproducible_bytes_have_empty_covers() {
         }
     }
 }
+
+/// A character no XGLM token covers (U+8332) encodes to `<unk>`, so no
+/// sequence spells text holding it: its covers are empty, also when it ends
+/// the prefix or sits before the open piece.
+#[test]
+fn unknown_characters_have_empty_covers() {
+    let Some(tok) = common::load("xglm") else {
+        return;
+    };
+    let cov = Coverer::new(&tok).unwrap();
+    for p in ["茲", "2003年,阿齊茲", "阿齊茲是", "茲 a", "a 茲"] {
+        let n = tok.normalize(p);
+        assert!(
+            cov.cover_normalized(n.as_bytes()).unwrap().is_empty(),
+            "{p}"
+        );
+        assert!(
+            cov.cover_next_bytes(n.as_bytes()).unwrap().is_empty(),
+            "{p}"
+        );
+    }
+    // A character before it is unaffected.
+    let n = tok.normalize("阿齊");
+    assert!(!cov.cover_next_bytes(n.as_bytes()).unwrap().is_empty());
+}
