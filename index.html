@@ -1,0 +1,568 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>bytewise: exact byte-level probabilities from any tokenized language model</title>
+<meta name="description" content="A Rust library that turns any HuggingFace tokenizer and causal language model into an exact model over bytes. Paper, code and a browser demo.">
+<meta name="color-scheme" content="light">
+<meta property="og:title" content="bytewise: exact byte-level probabilities from any tokenized language model">
+<meta property="og:description" content="Covers for BPE and Unigram, streaming pretokenization, and the normalization boundary. Paper, code and a browser demo.">
+<meta property="og:type" content="article">
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500&family=Source+Serif+4:ital,opsz,wght@0,8..60,400;0,8..60,600;1,8..60,400&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="vendor/katex/katex.min.css">
+<script defer src="vendor/katex/katex.min.js"></script>
+<script>
+document.addEventListener("DOMContentLoaded", () => {
+  for (const el of document.querySelectorAll(".paper .math")) {
+    katex.render(el.textContent, el, { displayMode: el.classList.contains("display"), throwOnError: false });
+  }
+});
+</script>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+<header class="masthead">
+  <nav class="topbar">
+    <a class="brand" href="./"><img src="favicon.svg" alt="" width="20" height="20">bytewise</a>
+    <div class="links">
+      <a href="#paper">Paper</a>
+      <a href="demo/">Demo</a>
+      <a href="https://github.com/AdarshJ173/bytewise">GitHub</a>
+    </div>
+  </nav>
+
+  <div class="hero">
+    <p class="kicker">Research paper · December 2026</p>
+    <h1>Exact byte-level probabilities from any tokenized language model</h1>
+    <p class="subtitle">Covers for BPE and Unigram, streaming pretokenization, and the normalization boundary</p>
+    <p class="authors">The bytewise authors · open source, MIT/Apache-2.0</p>
+    <div class="actions">
+      <a class="button primary" href="bytewise-paper.pdf" download>Download PDF</a>
+      <a class="button" href="https://github.com/AdarshJ173/bytewise">Code</a>
+      <a class="button" href="demo/">Try it in the browser</a>
+      <a class="button" href="#cite">Cite</a>
+    </div>
+  </div>
+</header>
+
+<main>
+  <section class="glance" aria-label="Summary">
+    <h2>The short version</h2>
+    <p>
+      Ask a language model to continue <code>The capital of Fra</code> and it sees the
+      token <code>␣Fra</code>, which in training almost never came before <code>nce</code>,
+      because <code>␣France</code> is one token. GPT-2's top guess for the next byte is
+      <code>u</code>. The same GPT-2, read through bytewise, puts 99.4% on <code>n</code>.
+    </p>
+    <p>
+      bytewise computes, exactly, what a tokenized model thinks the next byte is when text
+      can end anywhere: mid-word, mid-character, or in a Unicode form the tokenizer
+      rewrites. It reads a HuggingFace <code>tokenizer.json</code>, works with any model
+      that returns logits, and runs natively (Rust, Python, C) or in a browser
+      tab (WebAssembly).
+    </p>
+
+    <div class="stats">
+      <div class="stat"><span class="value">19 / 19</span><span class="label">model–language pairs where exact beats plain prompting at mid-token cuts (1.3× to 7× fewer bits)</span></div>
+      <div class="stat"><span class="value">3.6 → 1.3</span><span class="label">bits per byte, token healing vs exact, when the prompt's tokens diverge by two or more (GPT-2)</span></div>
+      <div class="stat"><span class="value">24</span><span class="label">production tokenizers checked for soundness on every prefix of a multilingual set</span></div>
+      <div class="stat"><span class="value">970 KB</span><span class="label">WebAssembly build, no server needed</span></div>
+    </div>
+
+    <div class="two-col">
+      <div>
+        <h3>Where it helps</h3>
+        <ul>
+          <li>Autocomplete and code completion, where users stop mid-word.</li>
+          <li>Chinese, Japanese, Korean, Finnish, Turkish: languages where words and tokens rarely line up.</li>
+          <li>Text that is not NFC (macOS file names, some input methods).</li>
+          <li>Bits-per-byte evaluation and comparing models with different vocabularies.</li>
+          <li>Ensembles, distillation and speculative decoding across tokenizers.</li>
+          <li>Auditing a tokenizer for bytes and characters it can never produce.</li>
+        </ul>
+      </div>
+      <div>
+        <h3>Where it doesn't</h3>
+        <ul>
+          <li>When the prompt already ends on a token boundary, plain prompting is a little better (it leaks that a boundary is there).</li>
+          <li>One-token healing ties or slightly beats exact in 5 of 19 pairs, by at most 0.03 bits.</li>
+          <li>Cold covers for large character vocabularies cost milliseconds, not microseconds.</li>
+          <li>Measured on small models (124M–564M) on CPU. No head-to-head speed run against ByteSampler yet.</li>
+        </ul>
+      </div>
+    </div>
+  </section>
+
+  <div class="paper-layout" id="paper">
+    <aside class="sidebar" aria-label="Contents">
+      <p class="sidebar-title">Contents</p>
+      <ol class="toc">
+<li><a href="#introduction"><span>1</span>Introduction</a></li>
+<li><a href="#sec:related"><span>2</span>Background and Related Work</a></li>
+<li><a href="#problem-formulation"><span>3</span>Problem Formulation</a></li>
+<li><a href="#sec:method"><span>4</span>Covers for Prefix-Closed Segmenters</a></li>
+<li><a href="#sec:pretok"><span>5</span>Streaming Pretokenization</a></li>
+<li><a href="#sec:nfc"><span>6</span>The Normalization Boundary</a></li>
+<li><a href="#sec:system"><span>7</span>System Design and Implementation</a></li>
+<li><a href="#sec:verification"><span>8</span>Verification</a></li>
+<li><a href="#sec:experiments"><span>9</span>Experiments</a></li>
+<li><a href="#where-this-is-useful"><span>10</span>Where This Is Useful</a></li>
+<li><a href="#limitations"><span>11</span>Limitations</a></li>
+<li><a href="#conclusion"><span>12</span>Conclusion</a></li>
+<li><a href="#bibliography"><span></span>References</a></li>
+</ol>
+      <a class="sidebar-pdf" href="bytewise-paper.pdf" download>PDF ↓</a>
+    </aside>
+    <article class="paper">
+      <section id="introduction" class="level1" data-number="1">
+<h1 data-number="1"><span class="header-section-number">1</span> Introduction</h1>
+<p>A tokenized language model (LM) defines a distribution over token sequences. Its training data contains one sequence per string, the <em>canonical</em> encoding produced by its tokenizer. Applications, however, work with strings. Whenever a string’s encoding is not a prefix of the encoding of its continuations, the model is asked about a token sequence it has rarely or never seen in that position.</p>
+<p>Take the prompt <code>The capital of Fra</code>. GPT-2 <span class="citation" data-cites="radford2019gpt2"><a href="#ref-radford2019gpt2" role="doc-biblioref">[1]</a></span> encodes it with a final token <code>Fra</code>. In training, however, the text <code>France</code> is always the single token <code>France</code>, so the model has learned that <code>Fra</code> is almost never followed by <code>nce</code>. Asked for the next byte, GPT-2’s top choice is <code>u</code> at 89%; the exact byte-level model built from the same GPT-2 puts 99.4% on <code>n</code> (Section 7). This is the <em>prompt boundary problem</em> <span class="citation" data-cites="lundberg2023healing phan2024bias hayase2026bytesampler"><a href="#ref-lundberg2023healing" role="doc-biblioref">[2]</a>, <a href="#ref-phan2024bias" role="doc-biblioref">[3]</a>, <a href="#ref-hayase2026bytesampler" role="doc-biblioref">[4]</a></span>. Xu et al. <span class="citation" data-cites="xu2026finish"><a href="#ref-xu2026finish" role="doc-biblioref">[5]</a></span> measure about three orders of magnitude less probability on the right continuation for frontier models, an effect that does not shrink with scale. In Chinese, up to a quarter of word boundaries are not token boundaries, so even prompts that end on a whole word hit it.</p>
+<p>The exact fix is known in principle. The probability that a text starts with a byte prefix <span class="math inline">p</span> is the total probability of the token sequences whose decoding starts with <span class="math inline">p</span>. Grouping those sequences by their shortest prefix that reaches past <span class="math inline">p</span> gives a finite, prefix-free set, the cover, and <span class="math display">P(\text{text starts with } p) = \sum_{t \in \mathrm{cover}(p)} P_{\mathrm{LM}}(\text{sequence starts with } t).
+  \label{eq:cover}</span> Phan et al. <span class="citation" data-cites="phan2025exact"><a href="#ref-phan2025exact" role="doc-biblioref">[6]</a></span>, Vieira et al. <span class="citation" data-cites="vieira2025characters"><a href="#ref-vieira2025characters" role="doc-biblioref">[7]</a></span> and ByteSampler <span class="citation" data-cites="hayase2026bytesampler"><a href="#ref-hayase2026bytesampler" role="doc-biblioref">[4]</a></span> compute this object for BPE. Our literature sweep (Section 2) found four things still open: exact covers for Unigram models, any treatment of Unicode normalizers at the prompt boundary, a measurement of how often token healing’s one-token backoff is not enough, and an implementation that is not Python research code tied to one framework.</p>
+<p><strong>Contributions.</strong></p>
+<ol>
+<li><p>A cover algorithm for every prefix-closed segmenter, including merges-only BPE and Unigram Viterbi, with a merge-tree test for BPE pair validity (Section 4).</p></li>
+<li><p>A streaming pretokenizer: a Pike VM with three-valued lookahead that enumerates every split a continuation can still produce (Section 5).</p></li>
+<li><p>The normalization boundary: for NFC, the event a raw prompt defines is a finite union of prefix events whenever its last segment composes to a mark-free character, and a lower bound otherwise (Section 6).</p></li>
+<li><p>Verification against brute force and on 24 production tokenizers (Section 8).</p></li>
+<li><p>Measurements over 11 languages of the prompt boundary problem, of when token healing fails and why, and of the normalization boundary (Section 9).</p></li>
+<li><p>A native implementation: a Rust core, PyO3 bindings with a PyTorch adapter and KV-cache reuse, a C ABI, a CLI, and a 970 KB WebAssembly module that runs exact next-byte prediction in the browser (Section 7).</p></li>
+</ol>
+</section>
+<section id="sec:related" class="level1" data-number="2">
+<h1 data-number="2"><span class="header-section-number">2</span> Background and Related Work</h1>
+<p><strong>Tokenizers.</strong> Production LMs use byte-pair encoding (BPE) <span class="citation" data-cites="sennrich2016bpe"><a href="#ref-sennrich2016bpe" role="doc-biblioref">[8]</a></span>, either over bytes (GPT-2, Llama 3, Qwen) or over characters with byte fallback (SentencePiece BPE <span class="citation" data-cites="kudo2018sentencepiece"><a href="#ref-kudo2018sentencepiece" role="doc-biblioref">[9]</a></span>: Llama 2, Mistral, Gemma), or the Unigram model <span class="citation" data-cites="kudo2018subword"><a href="#ref-kudo2018subword" role="doc-biblioref">[10]</a></span> (XGLM, T5-style models). A HuggingFace <code>tokenizer.json</code> <span class="citation" data-cites="hftokenizers"><a href="#ref-hftokenizers" role="doc-biblioref">[11]</a></span> chains a <em>normalizer</em> (e.g. NFC <span class="citation" data-cites="uax15"><a href="#ref-uax15" role="doc-biblioref">[12]</a></span>), a <em>pretokenizer</em> (regular-expression splits such as GPT-2’s <code>'s|'t|...| ?\p{L}+|...|\s+(?!\S)|\s+</code>), and the model. Each stage can move the boundary of the last token.</p>
+<p><strong>Exact byte-level methods.</strong> Phan et al. <span class="citation" data-cites="phan2025exact"><a href="#ref-phan2025exact" role="doc-biblioref">[6]</a></span> define cover encodings and compute next-byte distributions with <span class="math inline">O(1)</span> model calls per byte, with applications to fill-in-the-middle and ensembles. Vieira et al. <span class="citation" data-cites="vieira2025characters"><a href="#ref-vieira2025characters" role="doc-biblioref">[7]</a></span> formalize the character-level prefix probability, show that exact covering is exponential in the worst case, and use a beam. ByteSampler <span class="citation" data-cites="hayase2026bytesampler"><a href="#ref-hayase2026bytesampler" role="doc-biblioref">[4]</a></span> is exact for HuggingFace byte-level BPE pipelines, builds a Valid Covering Tree, and checks pair validity in constant time following van Antwerpen and Neubeck <span class="citation" data-cites="vanantwerpen2024bpe"><a href="#ref-vanantwerpen2024bpe" role="doc-biblioref">[13]</a></span>; its authors list Unigram, WordPiece and arbitrary pretokenizers as unsupported. Transducing LMs <span class="citation" data-cites="snaebjarnarson2026transducing"><a href="#ref-snaebjarnarson2026transducing" role="doc-biblioref">[14]</a></span> take a general finite-state view. None of these discusses Unicode normalizers at the boundary, and all released code is Python.</p>
+<p><strong>Canonicality.</strong> Models leak probability to non-canonical tokenizations <span class="citation" data-cites="vieira2025canonical zheng2025broken"><a href="#ref-vieira2025canonical" role="doc-biblioref">[15]</a>, <a href="#ref-zheng2025broken" role="doc-biblioref">[16]</a></span>. Covers in this work range over canonical sequences only, which is what a model trained on canonical data is meant to represent; the leaked mass is not counted.</p>
+<p><strong>Token healing.</strong> Token healing <span class="citation" data-cites="lundberg2023healing guidance"><a href="#ref-lundberg2023healing" role="doc-biblioref">[2]</a>, <a href="#ref-guidance" role="doc-biblioref">[17]</a></span>, now in <span class="sans-serif">transformers</span> <span class="citation" data-cites="hf2024healing"><a href="#ref-hf2024healing" role="doc-biblioref">[18]</a></span>, backs off the last prompt token and constrains the next one to extend the removed text. Dagan et al. <span class="citation" data-cites="dagan2024tokenizer"><a href="#ref-dagan2024tokenizer" role="doc-biblioref">[19]</a></span> and Athiwaratkun et al. <span class="citation" data-cites="athiwaratkun2024alignment"><a href="#ref-athiwaratkun2024alignment" role="doc-biblioref">[20]</a></span> show that one token is not always enough (backing off three tokens helps code completion), and Xu et al. <span class="citation" data-cites="xu2026finish"><a href="#ref-xu2026finish" role="doc-biblioref">[5]</a></span> find healing can hurt. No one has measured how often the prompt’s encoding diverges from the text’s by more than one token.</p>
+<p><strong>Where byte-level views are rebuilt.</strong> Cross-tokenizer distillation <span class="citation" data-cites="singh2026bld wang2026bytedistill"><a href="#ref-singh2026bld" role="doc-biblioref">[21]</a>, <a href="#ref-wang2026bytedistill" role="doc-biblioref">[22]</a></span>, ensembles over different vocabularies <span class="citation" data-cites="phan2025exact chan2026smc chijiwa2026lvr"><a href="#ref-phan2025exact" role="doc-biblioref">[6]</a>, <a href="#ref-chan2026smc" role="doc-biblioref">[23]</a>, <a href="#ref-chijiwa2026lvr" role="doc-biblioref">[24]</a></span>, tokenizer-free evaluation in bits per byte, constrained decoding, and incremental tokenization <span class="citation" data-cites="jiang2026incremental"><a href="#ref-jiang2026incremental" role="doc-biblioref">[25]</a></span> each re-implement a byte-level interface, usually approximately. Byte-level models <span class="citation" data-cites="xue2022byt5 yu2023megabyte pagnoni2024blt"><a href="#ref-xue2022byt5" role="doc-biblioref">[26]</a>, <a href="#ref-yu2023megabyte" role="doc-biblioref">[27]</a>, <a href="#ref-pagnoni2024blt" role="doc-biblioref">[28]</a></span> avoid the problem by construction but do not help the many tokenized models in use.</p>
+</section>
+<section id="problem-formulation" class="level1" data-number="3">
+<h1 data-number="3"><span class="header-section-number">3</span> Problem Formulation</h1>
+<p>Let <span class="math inline">\Sigma</span> be the byte alphabet, <span class="math inline">V</span> a vocabulary, <span class="math inline">\mathrm{surf}(t)\in\Sigma^+</span> the bytes of token <span class="math inline">t</span>, and <span class="math inline">\mathrm{enc}:\Sigma^*\to V^*</span> the canonical encoding of <em>normalized</em> text. An LM gives <span class="math inline">P_{\mathrm{LM}}(t_1\ldots t_k)</span>, the probability that a sequence starts with <span class="math inline">t_1\ldots t_k</span>.</p>
+<div class="definition">
+<p><strong>Definition 1 (Cover).</strong> For a byte prefix <span class="math inline">p</span>, a sequence <span class="math inline">t_1\ldots t_k</span> is in <span class="math inline">\mathrm{cover}(p)</span> if it is a prefix of <span class="math inline">\mathrm{enc}(s)</span> for some string <span class="math inline">s</span> starting with <span class="math inline">p</span>, its decoding reaches past <span class="math inline">p</span> (or equals <span class="math inline">p</span> with <span class="math inline">s=p</span>), and <span class="math inline">t_1\ldots t_{k-1}</span> does not reach past <span class="math inline">p</span>.</p>
+</div>
+<p>Covers partition the strings starting with <span class="math inline">p</span> by the shortest prefix of their encoding that reaches past <span class="math inline">p</span>, which gives (1). Grouping cover sequences by their context <span class="math inline">t_1\ldots t_{k-1}</span> gives <em>branches</em>; one forward pass per branch scores every last token. Fig. 1 shows the real cover of <code>The capital of Fra</code> under GPT-2: three branches with 31, 52 and 954 last tokens. The branch <code>Fr</code> contains <code>and</code> and <code>ant</code> but not <code>ance</code>, since <code>Fr</code> <code>ance</code> is not canonical.</p>
+<figure id="fig:cover">
+<img loading="lazy" src="diagrams/cover.svg" />
+<figcaption>The cover of <code>The capital of Fra</code> under GPT-2, computed by <span class="sans-serif">bytewise</span>. Three contexts (blue) are extended by 1<span>,</span>037 last tokens in total (green). The naive prompt instead ends in the token <code>Fra</code>, which the model rarely saw before <code>nce</code>.</figcaption>
+</figure>
+<p>The <em>next-byte distribution</em> after <span class="math inline">p</span> needs <span class="math inline">P(p\,b)</span> for all 256 bytes <span class="math inline">b</span>. We compute one joint cover of all <span class="math inline">p\,b</span> at once: the sequences that reach at least one byte past <span class="math inline">p</span>. Summing the scored leaves by their byte after <span class="math inline">p</span> gives the whole distribution from one model call per branch.</p>
+</section>
+<section id="sec:method" class="level1" data-number="4">
+<h1 data-number="4"><span class="header-section-number">4</span> Covers for Prefix-Closed Segmenters</h1>
+<div class="definition">
+<p><strong>Definition 2 (Prefix-closed).</strong> A segmenter <span class="math inline">E</span> is prefix-closed if every prefix of an encoding is the encoding of its own text: <span class="math inline">E(s)_{1..k} = E(\mathrm{decode}(E(s)_{1..k}))</span>.</p>
+</div>
+<div class="theorem">
+<p><strong>Theorem 1 (Open-piece cover).</strong> <span id="thm:open" label="thm:open"></span> Let <span class="math inline">E</span> be prefix-closed and <span class="math inline">u</span> a non-empty string that may be continued by any <span class="math inline">x</span>. The minimal covering prefixes of <span class="math inline">E(u\,x)</span>, over all <span class="math inline">x</span>, are exactly <span class="math display">\begin{gathered}
+\{E(u_{&lt;i})\,t \;:\; 0\le i&lt;|u|,\ \mathrm{surf}(t) \text{ extends } u_{\ge i},\\
+E(u_{&lt;i}\,\mathrm{surf}(t)) = E(u_{&lt;i})\,t\}.
+\end{gathered}</span></p>
+</div>
+<div class="proof">
+<p><em>Proof.</em> (<span class="math inline">\subseteq</span>) Let <span class="math inline">t_1\ldots t_m</span> be the minimal covering prefix of <span class="math inline">E(u\,x)</span> and <span class="math inline">i=|\mathrm{decode}(t_1\ldots t_{m-1})|&lt;|u|</span>. Prefix-closure gives <span class="math inline">t_1\ldots t_{m-1}=E(u_{&lt;i})</span>; <span class="math inline">t_m</span> covers the rest of <span class="math inline">u</span>, and prefix-closure applied to <span class="math inline">t_1\ldots t_m</span> gives the equation. (<span class="math inline">\supseteq</span>) For such <span class="math inline">(i,t)</span> take <span class="math inline">x</span> to be the rest of <span class="math inline">\mathrm{surf}(t)</span>; then <span class="math inline">E(u\,x)=E(u_{&lt;i})\,t</span>, and the whole sequence is minimal because <span class="math inline">E(u_{&lt;i})</span> covers fewer than <span class="math inline">|u|</span> bytes. ◻</p>
+</div>
+<p>Only <span class="math inline">i \ge |u|-L</span> matter, where <span class="math inline">L</span> is the longest token, so a cover needs at most <span class="math inline">L</span> <em>bases</em> <span class="math inline">E(u_{&lt;i})</span>, each with one walk of a byte trie over the tokens that extend <span class="math inline">u_{\ge i}</span> (Algorithm 1).</p>
+<p><strong>Which segmenters are prefix-closed.</strong> Merges-only BPE is: merges inside a prefix never depend on later bytes, except through the merge order at the junction. Canonicality of BPE is local <span class="citation" data-cites="berglund2023bpe vieira2025canonical"><a href="#ref-vieira2025canonical" role="doc-biblioref">[15]</a>, <a href="#ref-berglund2023bpe" role="doc-biblioref">[29]</a></span>: a sequence is canonical if and only if every adjacent pair is, so the check in Theorem 1 reduces to the pair <span class="math inline">(\mathrm{last}(E(u_{&lt;i})), t)</span>. SentencePiece byte-fallback tokens depend on the whole character and use the full check. Llama 3’s <code>ignore_merges</code> breaks prefix-closure; we apply the theorem to the merges-only encoder and add every vocabulary token that extends the whole open piece, a superset in which the oracle finds no extra sequences. Unigram Viterbi is prefix-closed: the best segmentation of <span class="math inline">s_{&lt;e}</span> depends only on <span class="math inline">s_{&lt;e}</span> (optimal substructure), and with HuggingFace’s deterministic tie-breaking the backtrack is a function of <span class="math inline">s_{&lt;e}</span>. To our knowledge this is the first exact cover for Unigram models. The Unigram check replays only the lattice positions the candidate touches, <span class="math inline">O(|t|\cdot L)</span> instead of a full Viterbi pass.</p>
+<pre><code>Algorithm 1: cover of an open piece u (Theorem 1)
+
+input: prefix-closed segmenter E, open piece u, longest token length L
+C = {}
+for i in max(0, |u| - L) .. |u| - 1:
+    b = E(u[:i])                          # cached, reused across i
+    if b does not spell u[:i]: continue   # &lt;unk&gt; in the base
+    for t in trie walk of u[i:] with surf(t) extending u[i:]:
+        if PairValid(last(b), t) and Holds(u[:i] + surf(t)):
+            add b + [t] to C
+return C grouped by context b into branches</code></pre>
+<p><strong>BPE pair validity from merge trees.</strong> <span class="smallcaps">PairValid</span><span class="math inline">(a,b)</span> asks whether <span class="math inline">E(\mathrm{surf}(a)\,\mathrm{surf}(b)) = [a,b]</span>. Re-merging the joined surface costs <span class="math inline">O(|\mathrm{surf}(a)|+|\mathrm{surf}(b)|)</span> hash lookups. Following the merge-trajectory argument of <span class="citation" data-cites="vanantwerpen2024bpe hayase2026bytesampler"><a href="#ref-hayase2026bytesampler" role="doc-biblioref">[4]</a>, <a href="#ref-vanantwerpen2024bpe" role="doc-biblioref">[13]</a></span>, <span class="sans-serif">bytewise</span> records for every merged token the last merge that builds it, keyed by rank, and decides validity by walking down the right spine of <span class="math inline">a</span> and the left spine of <span class="math inline">b</span>, rejecting as soon as a merge across the junction would fire before the merges that built the two sides. Trees come straight from the merge list; only tokens produced by several merges (Llama 3, Qwen) are re-merged once to find the right one. A differential test checks the walk against re-merging on about 300<span>,</span>000 pairs per tokenizer for seven tokenizers, including “hard” pairs obtained by splitting a longer token’s surface.</p>
+<p><strong>Unproducible bytes and characters.</strong> BLOOM has no token containing byte <code>0x0B</code>, and Falcon lacks 28 byte symbols; HuggingFace drops such characters when encoding. No sequence decodes to them, so their prefixes get an empty cover (probability zero) instead of an error. The same holds for characters a Unigram vocabulary cannot spell: XGLM has no piece for 139<span>,</span>710 of the 149<span>,</span>106 Unicode letters and digits below U+40000, and 31% of the Korean, 40% of the Chinese and 13% of the Japanese Universal Dependencies <span class="citation" data-cites="nivre2020ud"><a href="#ref-nivre2020ud" role="doc-biblioref">[30]</a></span> sentences we use contain at least one. A prompt hides this, since <code>&lt;unk&gt;</code> is a token the model conditions on; an exact byte-level model cannot condition on text it cannot produce, and our experiments count and exclude such prefixes. <span class="sans-serif">bytewise</span> reports these gaps for any tokenizer (<code>bytewise audit</code>).</p>
+</section>
+<section id="sec:pretok" class="level1" data-number="5">
+<h1 data-number="5"><span class="header-section-number">5</span> Streaming Pretokenization</h1>
+<p>A pretokenizer splits text into pieces that are encoded independently. On a prefix, the last pieces are not determined yet: <code>a</code> may still grow into <code>ab</code>, and <code>\s+(?!\S)</code> depends on the next character. <span class="sans-serif">bytewise</span> represents what is known as a set of hypotheses <code>PrefixSplit{closed, open, anchor}</code>: pieces that are final whatever follows, the start of the open piece, and the earliest position whose boundary can still move.</p>
+<p>The hypotheses come from a Pike VM <span class="citation" data-cites="thompson1968regex cox2009regexvm"><a href="#ref-thompson1968regex" role="doc-biblioref">[31]</a>, <a href="#ref-cox2009regexvm" role="doc-biblioref">[32]</a></span> with leftmost-first priority and <em>three-valued</em> assertions. A lookahead or end anchor evaluated at the end of known text returns <em>unknown</em>; a thread that passes an unknown assertion is marked conditional, and its matches are reported as <em>possible</em> rather than <em>definite</em>. A run therefore returns every end a continuation could produce, together with whether the match can still run past the text. A depth-first search over scan positions turns these into split hypotheses; the regex compiler extracts lookarounds into sub-programs, so the same VM handles GPT-2, Llama 3, Qwen and DeepSeek patterns.</p>
+<p>A candidate last token is kept only if some continuation keeps the open piece as assumed (<span class="smallcaps">Holds</span> in Algorithm 1). The check depends on the text only through each character’s <em>signature</em>, the set of character tests in the pattern it passes, so results are memoized on signature strings. Holding is monotone: if the piece cannot hold a string it cannot hold any extension. The engine therefore tests a token’s first character before the whole surface, which settles most failures for every token starting with a character of that signature at once. Token signatures are interned in a trie so that the first-character test is a parent lookup.</p>
+</section>
+<section id="sec:nfc" class="level1" data-number="6">
+<h1 data-number="6"><span class="header-section-number">6</span> The Normalization Boundary</h1>
+<p>Covers live in normalized space. For a raw prompt <span class="math inline">s</span>, the event to score is <span class="math inline">\{N(s\,x) : x\}</span>. For prefix-stable normalizers this is the prefix event of <span class="math inline">N(s)</span>. Under NFC <span class="citation" data-cites="uax15"><a href="#ref-uax15" role="doc-biblioref">[12]</a></span>, used by Qwen 2.5 <span class="citation" data-cites="qwen2024qwen25"><a href="#ref-qwen2024qwen25" role="doc-biblioref">[33]</a></span>, Pythia <span class="citation" data-cites="biderman2023pythia"><a href="#ref-biderman2023pythia" role="doc-biblioref">[34]</a></span> and others, it is not: <code>e</code> followed by U+0301 becomes <code>é</code>, and Hangul jamo compose into syllables. The prompt <code>caf</code>+<code>e</code> does not determine the normalized text’s fourth character.</p>
+<p>We cut the prompt at its last character <span class="math inline">c</span> with canonical combining class 0 and <span class="math inline">\mathrm{NFC\_QC}(c)=\mathrm{Yes}</span>, so that <span class="math inline">\mathrm{NFC}(s\,x) = \mathrm{NFC}(\mathit{head})\,\mathrm{NFC}(\mathit{tail}\,x)</span>.</p>
+<div class="proposition">
+<p><strong>Proposition 1.</strong> Let <span class="math inline">d=\mathrm{NFC}(\mathit{tail})</span>. If <span class="math inline">d</span> is one character whose canonical decomposition contains no combining marks, then the first character of <span class="math inline">\mathrm{NFC}(\mathit{tail}\,x)</span> ranges exactly over <span class="math inline">d</span> and the NFC-stable composites whose decomposition extends that of <span class="math inline">d</span>, and the event is the disjoint union of the prefix events of <span class="math inline">\mathrm{NFC}(\mathit{head})\,e</span> over those <span class="math inline">e</span>.</p>
+</div>
+<p>That is about 40 alternatives for <code>e</code>, 588 for a Hangul leading consonant, and one for most characters. Otherwise <span class="math inline">\mathrm{NFC}(s)</span> gives a lower bound. The alternatives form a byte trie, so their total probability costs one next-byte distribution per branching node. This event is the right one when the raw text may be in any form; for raw text known to be NFC, the plain prefix event is exact. Brute-force partition tests cover starters, combining marks, Hangul and Oriya two-part vowels, and eight real tokenizer pipelines.</p>
+</section>
+<section id="sec:system" class="level1" data-number="7">
+<h1 data-number="7"><span class="header-section-number">7</span> System Design and Implementation</h1>
+<figure id="fig:system">
+<p><img loading="lazy" src="diagrams/architecture.svg" alt="image" /> <img loading="lazy" src="diagrams/dataflow.svg" alt="image" /></p>
+<figcaption>Left: architecture of <span class="sans-serif">bytewise</span>. The Rust core loads <code>tokenizer.json</code> directly; any LM plugs in through a forward function. Right: data flow of one next-byte step (processes 1.0–6.0, data stores D1–D3). Only process 4.0 calls the model.</figcaption>
+</figure>
+<p>Fig. 2 shows the architecture and the data flow of one next-byte step. The core (<code>crates/bytewise</code>, about 7<span>,</span>600 lines of Rust with tests) reads <code>tokenizer.json</code> itself: BPE (byte-level and SentencePiece-style, <code>ignore_merges</code>, byte fallback), Unigram, normalizers (NFC/NFD/NFKC/NFKD, precompiled charsmaps, replace, prepend, strip, lowercase) and pretokenizers (regex splits, ByteLevel, Metaspace, Digits, Punctuation, sequences). It is model-agnostic: a <em>ByteLM</em> wraps any function from a token context to next-token log-probabilities.</p>
+<p><strong>Bindings.</strong></p>
+<ul>
+<li><p><strong>Python</strong> via PyO3 <span class="citation" data-cites="pyo3"><a href="#ref-pyo3" role="doc-biblioref">[35]</a></span>: <code>bytewise.torch.ByteLM</code> gives prefix and conditional log-probabilities, next-byte distributions, byte-level generation, token healing and <code>prompt_logprob</code> for any <span class="sans-serif">transformers</span> <span class="citation" data-cites="wolf2020transformers"><a href="#ref-wolf2020transformers" role="doc-biblioref">[36]</a></span> model, with KV-cache reuse along the text’s own encoding; <code>bytewise.ensemble.ByteMixture</code> mixes models byte by byte.</p></li>
+<li><p><strong>C ABI</strong> (<code>include/bytewise.h</code>) for inference engines.</p></li>
+<li><p><strong>CLI</strong>: <code>info</code>, <code>encode</code>, <code>cover</code>, <code>cover –next-bytes</code>, <code>audit</code>.</p></li>
+<li><p><strong>WebAssembly</strong> <span class="citation" data-cites="haas2017wasm"><a href="#ref-haas2017wasm" role="doc-biblioref">[37]</a></span>: a 970 KB module with no imports and a JavaScript <code>ByteLM</code>. With GPT-2 in Transformers.js <span class="citation" data-cites="transformersjs"><a href="#ref-transformersjs" role="doc-biblioref">[38]</a></span> it predicts exact next bytes in the browser with no server.</p></li>
+</ul>
+<p><strong>Cost engineering.</strong> A cold next-byte cover enumerates every token that can start at the prefix’s end, and its cost is dominated by pretokenizer checks for new contexts. We measured each change with Callgrind <span class="citation" data-cites="nethercote2007valgrind"><a href="#ref-nethercote2007valgrind" role="doc-biblioref">[39]</a></span> on a fixed GPT-2 prompt (Fig. 3). Pruning hold checks by the first character, a scratch pool for VM thread lists, a linear split deduplication, computing end-of-text splits only when needed, the merge-tree pair test, and avoiding work for unmemoized calls cut the instruction count from <span class="math inline">1.68\times10^9</span> to <span class="math inline">0.60\times10^9</span> (2.8<span class="math inline">\times</span>), with covers unchanged on the soundness suite.</p>
+<figure id="fig:perf">
+<img loading="lazy" src="figures/fig_performance.svg" />
+<figcaption>Instructions for one cold GPT-2 next-byte cover of <code>Hello world, this is a</code> (Callgrind, excluding tokenizer loading), after each optimization in order. Covers are identical at every step.</figcaption>
+</figure>
+</section>
+<section id="sec:verification" class="level1" data-number="8">
+<h1 data-number="8"><span class="header-section-number">8</span> Verification</h1>
+<p>Exactness is a claim about every prefix, so we test it three ways.</p>
+<p><strong>Brute-force oracle.</strong> Synthetic BPE and Unigram tokenizers with pretokenizers; for every prefix of every string up to a given length, the computed cover equals the set obtained by encoding all strings up to a length bound and taking shortest covering prefixes. No sequence is missing and none is extra.</p>
+<p><strong>Soundness on 24 production tokenizers.</strong> GPT-2, Llama 2 <span class="citation" data-cites="touvron2023llama2"><a href="#ref-touvron2023llama2" role="doc-biblioref">[40]</a></span> and 3 <span class="citation" data-cites="dubey2024llama3"><a href="#ref-dubey2024llama3" role="doc-biblioref">[41]</a></span>, Qwen 2.5 and 3, XGLM <span class="citation" data-cites="lin2022xglm"><a href="#ref-lin2022xglm" role="doc-biblioref">[42]</a></span>, BLOOM <span class="citation" data-cites="bigscience2022bloom"><a href="#ref-bigscience2022bloom" role="doc-biblioref">[43]</a></span>, SmolLM2 <span class="citation" data-cites="benallal2025smollm2"><a href="#ref-benallal2025smollm2" role="doc-biblioref">[44]</a></span>, Pythia, OLMo 2, StarCoder2, DeepSeek Coder, DeepSeek-V3, Granite 3, Phi-2, Phi-3, Mistral 7B, Mistral-Nemo, Gemma 2 <span class="citation" data-cites="gemma2024gemma2"><a href="#ref-gemma2024gemma2" role="doc-biblioref">[45]</a></span> and 3, StableLM 2, Falcon <span class="citation" data-cites="almazrouei2023falcon"><a href="#ref-almazrouei2023falcon" role="doc-biblioref">[46]</a></span>, and two Unigram fixtures. On every character prefix of a multilingual set (about 7<span>,</span>000 per tokenizer), every cover sequence is canonical, reaches past the prefix and is minimal, and the text’s own encoding is covered. Fig. 4 shows how large these covers get: Gemma and XGLM next-byte covers average 24<span>,</span>000 to 37<span>,</span>000 leaves, with maxima near 145<span>,</span>000.</p>
+<figure id="fig:sizes">
+<img loading="lazy" src="figures/fig_cover_sizes.svg" />
+<figcaption>Mean number of leaves in a joint next-byte cover, over every character prefix of the multilingual soundness set, for 20 production tokenizers. Large character vocabularies (Gemma, XGLM) give the largest covers.</figcaption>
+</figure>
+<p><strong>Parity and identities.</strong> Encoding matches HuggingFace <span class="sans-serif">tokenizers</span> on a 1<span>,</span>193-text multilingual fixture for all 24. Next-byte distributions sum to one within <span class="math inline">2\times10^{-8}</span>, the chain rule holds, primed and unprimed scoring agree, and the JavaScript path matches the direct sum of separate prefix covers within <span class="math inline">1.2\times10^{-14}</span>. Continuous integration runs the Rust, Python and WebAssembly suites on every commit.</p>
+</section>
+<section id="sec:experiments" class="level1" data-number="9">
+<h1 data-number="9"><span class="header-section-number">9</span> Experiments</h1>
+<p>All experiments run on CPU, one thread per job, on Universal Dependencies <span class="citation" data-cites="nivre2020ud"><a href="#ref-nivre2020ud" role="doc-biblioref">[30]</a></span> sentences (60 per language, three random cuts each). Models: GPT-2 (124M, byte-level BPE), XGLM-564M (Unigram), SmolLM2-135M and Qwen2.5-0.5B. Scripts and raw per-cut results are in the repository; every number below is regenerated from them.</p>
+<section id="sec:demo" class="level2" data-number="9.1">
+<h2 data-number="9.1"><span class="header-section-number">9.1</span> Next byte after a prompt cut</h2>
+<p>We score the true next byte after the cut three ways. <em>Naive</em> encodes the prompt and asks the model. <em>Healed</em> backs off one token and constrains the next token to extend the removed text <span class="citation" data-cites="lundberg2023healing"><a href="#ref-lundberg2023healing" role="doc-biblioref">[2]</a></span>. <em>Exact</em> uses covers. Fig. 5 shows cuts that fall inside a token of the text’s own encoding (1<span>,</span>508 in total).</p>
+<figure id="fig:nextbyte">
+<img loading="lazy" src="figures/fig_next_byte.svg" />
+<figcaption>Bits on the true next byte at mid-token cuts (lower is better), by language and model; the second row of labels is the number of cuts. Exact covers beat naive prompting in every pair and one-token healing in 14 of 19; the four losses are 0.01–0.03 bits. Numbers above the green bars are exact bits.</figcaption>
+</figure>
+<div id="tab:nextbyte">
+<table>
+<caption>Mid-token cuts, selected pairs: bits on the true next byte and top-1 accuracy of the exact model (naive top-1 in parentheses).</caption>
+<thead>
+<tr class="header">
+<th style="text-align: left;">model</th>
+<th style="text-align: left;">lang</th>
+<th style="text-align: right;"><span class="math inline">n</span></th>
+<th style="text-align: right;">naive</th>
+<th style="text-align: right;">healed</th>
+<th style="text-align: right;">exact</th>
+<th style="text-align: right;">top-1</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td style="text-align: left;">GPT-2</td>
+<td style="text-align: left;">en</td>
+<td style="text-align: right;">130</td>
+<td style="text-align: right;">7.70</td>
+<td style="text-align: right;">2.19</td>
+<td style="text-align: right;"><strong>1.43</strong></td>
+<td style="text-align: right;">64% (10%)</td>
+</tr>
+<tr class="even">
+<td style="text-align: left;">GPT-2</td>
+<td style="text-align: left;">de</td>
+<td style="text-align: right;">102</td>
+<td style="text-align: right;">8.22</td>
+<td style="text-align: right;">3.09</td>
+<td style="text-align: right;"><strong>2.82</strong></td>
+<td style="text-align: right;">46% (8%)</td>
+</tr>
+<tr class="odd">
+<td style="text-align: left;">GPT-2</td>
+<td style="text-align: left;">fi</td>
+<td style="text-align: right;">96</td>
+<td style="text-align: right;">7.04</td>
+<td style="text-align: right;">4.99</td>
+<td style="text-align: right;"><strong>4.09</strong></td>
+<td style="text-align: right;">15% (7%)</td>
+</tr>
+<tr class="even">
+<td style="text-align: left;">GPT-2</td>
+<td style="text-align: left;">zh</td>
+<td style="text-align: right;">13</td>
+<td style="text-align: right;">9.59</td>
+<td style="text-align: right;">3.35</td>
+<td style="text-align: right;"><strong>2.96</strong></td>
+<td style="text-align: right;">38% (0%)</td>
+</tr>
+<tr class="odd">
+<td style="text-align: left;">XGLM</td>
+<td style="text-align: left;">en</td>
+<td style="text-align: right;">140</td>
+<td style="text-align: right;">6.62</td>
+<td style="text-align: right;">2.59</td>
+<td style="text-align: right;"><strong>2.11</strong></td>
+<td style="text-align: right;">58% (6%)</td>
+</tr>
+<tr class="even">
+<td style="text-align: left;">XGLM</td>
+<td style="text-align: left;">fr</td>
+<td style="text-align: right;">130</td>
+<td style="text-align: right;">7.23</td>
+<td style="text-align: right;">2.27</td>
+<td style="text-align: right;"><strong>1.80</strong></td>
+<td style="text-align: right;">62% (9%)</td>
+</tr>
+<tr class="odd">
+<td style="text-align: left;">XGLM</td>
+<td style="text-align: left;">ru</td>
+<td style="text-align: right;">138</td>
+<td style="text-align: right;">2.11</td>
+<td style="text-align: right;">0.64</td>
+<td style="text-align: right;"><strong>0.49</strong></td>
+<td style="text-align: right;">86% (50%)</td>
+</tr>
+<tr class="even">
+<td style="text-align: left;">XGLM</td>
+<td style="text-align: left;">hi</td>
+<td style="text-align: right;">126</td>
+<td style="text-align: right;">0.67</td>
+<td style="text-align: right;">0.25</td>
+<td style="text-align: right;"><strong>0.12</strong></td>
+<td style="text-align: right;">97% (79%)</td>
+</tr>
+</tbody>
+</table>
+</div>
+<p>Naive prompting costs 5.8 to 9.6 bits in 12 of the 19 pairs: the model is nearly certain the token boundary it was shown is real. Exact covers cost 0.1 to 4.4 bits. XGLM is a Unigram model, so to our knowledge these are the first exact byte-level results for one. Where exact loses to healing (GPT-2 Korean and Russian, XGLM Japanese and Korean) the margin is at most 0.03 bits, within noise for these sample sizes.</p>
+<p><em>An honest negative.</em> At cuts that fall on the text’s own token boundaries, naive prompting is better: 1.05 against 1.41 bits for GPT-2 English, and up to 0.88 bits better for Turkish. A naive prompt quietly tells the model that a boundary is there. An application with an arbitrary prompt does not know that, so the fair comparison is over all cuts, where exact is lower than naive in all 19 pairs and lower than or within 0.05 bits of healing in all 19.</p>
+</section>
+<section id="when-token-healing-fails" class="level2" data-number="9.2">
+<h2 data-number="9.2"><span class="header-section-number">9.2</span> When token healing fails</h2>
+<p>Healing backs off one token, so it repairs a prompt whose encoding diverges from the text’s own encoding in its last token only. We count diverging tokens per cut (Fig. 6). Two or more diverge in 10.8% of GPT-2 mid-token cuts (73 of 676 over 11 languages) and 17.4% of XGLM’s (71 of 408 over 3). With a divergence of one, healing is within 0.1 to 0.3 bits of exact. With two or more it costs 3.61 against 1.25 bits (GPT-2) and 2.75 against 0.35 (XGLM): the backed-off context is itself off the canonical path.</p>
+<figure id="fig:healing">
+<img loading="lazy" src="figures/fig_healing.svg" />
+<figcaption>Mid-token cuts split by how many final prompt tokens differ from the text’s own encoding. One-token healing is close to exact when one token differs and fails when two or more do.</figcaption>
+</figure>
+<p>Backing off more tokens closes the gap at a price. <em>heal-<span class="math inline">k</span></em> removes the last <span class="math inline">k</span> prompt tokens and sums over every token path that reproduces their text, pruning paths below <span class="math inline">10^{-4}</span> of the canonical path’s probability. Fig. 7 shows that once <span class="math inline">k</span> reaches the divergence, heal-<span class="math inline">k</span> agrees with the exact distribution to two decimals: both compute the same quantity, one over all paths of the backed-off text and one over canonical covers. The difference is cost and foreknowledge. heal-<span class="math inline">k</span> takes 4 to 13 times as many model calls, growing with <span class="math inline">k</span>, and <span class="math inline">k</span> must be fixed before the divergence is known; covers find the needed context from the tokenizer alone. An absolute pruning floor (<span class="math inline">10^{-7}</span>) drops the true path once the removed text spans several tokens and gave heal-3 10.8 bits at token boundaries; the floor must be relative.</p>
+<figure id="fig:healk">
+<img loading="lazy" src="figures/fig_healk.svg" />
+<figcaption>heal-<span class="math inline">k</span> against exact covers, GPT-2 English (176 cuts): bits against model calls per prediction (log scale). heal-<span class="math inline">k</span> reaches the exact value once <span class="math inline">k</span> is at least the divergence, at 4–13<span class="math inline">\times</span> the calls.</figcaption>
+</figure>
+</section>
+<section id="the-normalization-boundary" class="level2" data-number="9.3">
+<h2 data-number="9.3"><span class="header-section-number">9.3</span> The normalization boundary</h2>
+<p>On UD text as distributed (NFC), <span class="math inline">N(\text{prompt})</span> is a prefix of the normalized text at essentially every cut. On the same text decomposed to NFD, as macOS file names and some input methods produce, it is not at 4.9% of all cuts for Qwen2.5: 51.5% in Korean, 22.7% in Yoruba, 8.9% in Greek, 6.8% in Japanese and 5.9% in Turkish. Fig. 8 shows what this does to Qwen2.5-0.5B.</p>
+<figure id="fig:nfd">
+<img loading="lazy" src="figures/fig_nfd.svg" />
+<figcaption>Qwen2.5-0.5B on NFD text. (a) Where <span class="math inline">N(\text{prompt})</span> is not a prefix of the normalized text, the naive conditional <span class="math inline">\log P(N(s\,c))-\log P(N(s))</span> exceeds probability one in 85 of 142 cuts, by up to <span class="math inline">2^{22}</span> on Korean. (b) Even where it is a prefix, a prompt ending in a character that can still compose excludes every composite it starts: 20.5 bits naive against 2.5 exact on the next Korean jamo.</figcaption>
+</figure>
+<p>The naive conditional subtracts the log-probabilities of two events that are not nested, so its mean over affected cuts is meaningless. The exact conditional is a proper distribution: 2.10 bits on Korean, where prompts end in jamo and the event is exact. Where a prompt ends in an accented letter the proposition gives a lower bound on the probability (upper bound on bits): at most 1.49 bits on French and 1.32 on Greek.</p>
+</section>
+<section id="ensembles-across-tokenizers" class="level2" data-number="9.4">
+<h2 data-number="9.4"><span class="header-section-number">9.4</span> Ensembles across tokenizers</h2>
+<p>Covers put models with different vocabularies on one byte scale, so they can be mixed byte by byte (Fig. 9). With GPT-2, SmolLM2 and XGLM on 20 sentences per language, a Bayesian mixture beats each model by 0.05 bits per byte on English, where they are close. On German and French, where XGLM (the only multilingual model) dominates, the posterior moves to it and the mixture pays about 0.02 bits per byte for learning that. Fixed linear averaging pays far more. This is a use of the engine, not a new ensembling method <span class="citation" data-cites="phan2025exact chan2026smc"><a href="#ref-phan2025exact" role="doc-biblioref">[6]</a>, <a href="#ref-chan2026smc" role="doc-biblioref">[23]</a></span>.</p>
+<figure id="fig:ens">
+<img loading="lazy" src="figures/fig_ensembles.svg" />
+<figcaption>Bits per UTF-8 byte of three models with different tokenizers and three byte-level mixtures. No shared vocabulary is needed.</figcaption>
+</figure>
+</section>
+<section id="cost" class="level2" data-number="9.5">
+<h2 data-number="9.5"><span class="header-section-number">9.5</span> Cost</h2>
+<p>On the multilingual fixture with one thread, a GPT-2 prefix cover takes 0.13 ms at the median (1.2 branches, 0.18 off the text’s own path) and a joint next-byte cover 77 ms cold (1.7 branches, about 51<span>,</span>000 leaves) or 20 ms for warm contexts, measured before the optimizations of Fig. 3. Model calls are one per off-path branch: 0.2 per prefix and 0.5 per next-byte distribution on GPT-2, in line with the 0.12 to 1.17 extra forward passes Xu et al. <span class="citation" data-cites="xu2026finish"><a href="#ref-xu2026finish" role="doc-biblioref">[5]</a></span> measure for ByteSampler. We have not run ByteSampler on the same prompts; a head-to-head speed comparison is future work.</p>
+</section>
+</section>
+<section id="where-this-is-useful" class="level1" data-number="10">
+<h1 data-number="10"><span class="header-section-number">10</span> Where This Is Useful</h1>
+<p>The library answers one question exactly: what does this model think comes next, in bytes, given text that may end anywhere. That question shows up in more places than it first seems.</p>
+<ul>
+<li><p><strong>Completion where the user stops typing.</strong> Code editors, search boxes and autocomplete cut text mid-identifier and mid-word. Exact next-byte prediction removes the boundary artifact without guessing how many tokens to back off.</p></li>
+<li><p><strong>Languages without spaces, and agglutinative ones.</strong> Chinese, Japanese, Korean, Finnish and Turkish prompts hit token boundaries inside words far more often. The largest naive losses in Fig. 5 are here.</p></li>
+<li><p><strong>Text that is not NFC.</strong> Decomposed text from file systems and input methods breaks NFC-normalizing tokenizers in a way no prior method handles (Fig. 8).</p></li>
+<li><p><strong>Tokenizer-agnostic evaluation.</strong> Bits per byte computed from the canonical encoding alone ignores boundary effects; covers give an exact per-byte score that compares models with different vocabularies.</p></li>
+<li><p><strong>Ensembles, distillation and speculative decoding across vocabularies</strong>, which need a byte-level interface and today use approximations <span class="citation" data-cites="singh2026bld wang2026bytedistill"><a href="#ref-singh2026bld" role="doc-biblioref">[21]</a>, <a href="#ref-wang2026bytedistill" role="doc-biblioref">[22]</a></span>.</p></li>
+<li><p><strong>Constrained decoding</strong> over byte-level grammars without token misalignment.</p></li>
+<li><p><strong>Auditing a tokenizer</strong> before deployment: which bytes and characters it can never produce, and which prompts it silently drops.</p></li>
+</ul>
+</section>
+<section id="limitations" class="level1" data-number="11">
+<h1 data-number="11"><span class="header-section-number">11</span> Limitations</h1>
+<ul>
+<li><p>Exactness under NFC is proved and tested for mark-free final segments; accented final characters get a lower bound. Precompiled SentencePiece charsmaps and NFKC are treated as not prefix-stable and use the naive prefix (a subset of the true event).</p></li>
+<li><p>WordPiece is not supported (no current causal LM uses it), nor is the <code>WhitespaceSplit</code> pretokenizer. Added tokens that match ordinary text are encoded correctly but not proposed inside covers.</p></li>
+<li><p>Covers range over canonical sequences. Probability the model leaks to non-canonical tokenizations <span class="citation" data-cites="zheng2025broken"><a href="#ref-zheng2025broken" role="doc-biblioref">[16]</a></span> is not counted.</p></li>
+<li><p>Next-byte covers for large character vocabularies (Gemma, XGLM) reach tens of thousands of leaves; the CPU cost of a cold cover is milliseconds, not microseconds.</p></li>
+<li><p>Experiments use small models (124M to 564M parameters) on CPU, with 60 sentences per language. Effects on larger models are reported by others to be at least as large <span class="citation" data-cites="xu2026finish"><a href="#ref-xu2026finish" role="doc-biblioref">[5]</a></span>, but we did not measure them here.</p></li>
+</ul>
+</section>
+<section id="conclusion" class="level1" data-number="12">
+<h1 data-number="12"><span class="header-section-number">12</span> Conclusion</h1>
+<p>Exactness at the prompt boundary needs more than BPE covers. It needs the tokenizers people actually use, Unigram and byte-fallback models and vocabularies with holes included; it needs pretokenizers handled as streams; and it needs the normalization boundary. <span class="sans-serif">bytewise</span> provides all three, each checked against brute force, in a native library small enough to run in a browser tab. The measurements show the cost of ignoring the problem is large and uneven: several bits per byte where a prompt ends inside a word, more in languages without spaces, and an ill-defined probability when text is not in the form the tokenizer expects.</p>
+<p><strong>Availability.</strong> Code (Rust, Python, C, WebAssembly), data, result files and scripts: <a href="https://github.com/AdarshJ173/bytewise" class="uri">https://github.com/AdarshJ173/bytewise</a>. Browser demo: <a href="https://huggingface.co/spaces/AAJ007/bytewise" class="uri">https://huggingface.co/spaces/AAJ007/bytewise</a>.</p>
+</section>
+<section id="bibliography" class="level1 unnumbered">
+<h1 class="unnumbered">References</h1>
+<div id="refs" class="references csl-bib-body" role="list">
+<div id="ref-radford2019gpt2" class="csl-entry" role="listitem">
+<div class="csl-left-margin">[1] </div><div class="csl-right-inline">A. Radford, J. Wu, R. Child, D. Luan, D. Amodei, and I. Sutskever, <span>“Language models are unsupervised multitask learners,”</span> OpenAI, 2019.</div>
+</div>
+<div id="ref-lundberg2023healing" class="csl-entry" role="listitem">
+<div class="csl-left-margin">[2] </div><div class="csl-right-inline">S. Lundberg, <span>“The art of prompt design: Prompt boundaries and token healing.”</span> Towards Data Science, May 2023.</div>
+</div>
+<div id="ref-phan2024bias" class="csl-entry" role="listitem">
+<div class="csl-left-margin">[3] </div><div class="csl-right-inline">B. Phan, M. Havasi, M. Muckley, and K. Ullrich, <span>“Understanding and mitigating tokenization bias in language models.”</span> 2024.</div>
+</div>
+<div id="ref-hayase2026bytesampler" class="csl-entry" role="listitem">
+<div class="csl-left-margin">[4] </div><div class="csl-right-inline">J. Hayase, A. Liu, N. A. Smith, and S. Oh, <span>“Sampling from your language model one byte at a time,”</span> in <em><span>Proc. Int. Conf. Machine Learning (ICML)</span></em>, in PMLR, vol. 306. 2026.</div>
+</div>
+<div id="ref-xu2026finish" class="csl-entry" role="listitem">
+<div class="csl-left-margin">[5] </div><div class="csl-right-inline">Xu, Liu, Hayase, Choi, and Smith, <span>“Are you going to finish that? <span>A</span> practical study of the partial token problem.”</span> 2026.</div>
+</div>
+<div id="ref-phan2025exact" class="csl-entry" role="listitem">
+<div class="csl-left-margin">[6] </div><div class="csl-right-inline">B. Phan, B. Amos, I. Gat, M. Havasi, M. Muckley, and K. Ullrich, <span>“Exact byte-level probabilities from tokenized language models for <span>FIM</span>-tasks and model ensembles,”</span> in <em><span>Proc. Int. Conf. Learning Representations (ICLR)</span></em>, 2025.</div>
+</div>
+<div id="ref-vieira2025characters" class="csl-entry" role="listitem">
+<div class="csl-left-margin">[7] </div><div class="csl-right-inline">T. Vieira <em>et al.</em>, <span>“From language models over tokens to language models over characters,”</span> in <em><span>Proc. Int. Conf. Machine Learning (ICML)</span></em>, 2025.</div>
+</div>
+<div id="ref-sennrich2016bpe" class="csl-entry" role="listitem">
+<div class="csl-left-margin">[8] </div><div class="csl-right-inline">R. Sennrich, B. Haddow, and A. Birch, <span>“Neural machine translation of rare words with subword units,”</span> in <em><span>Proc. Annu. Meeting Assoc. Comput. Linguistics (ACL)</span></em>, 2016, pp. 1715–1725.</div>
+</div>
+<div id="ref-kudo2018sentencepiece" class="csl-entry" role="listitem">
+<div class="csl-left-margin">[9] </div><div class="csl-right-inline">T. Kudo and J. Richardson, <span>“<span>SentencePiece</span>: A simple and language independent subword tokenizer and detokenizer for neural text processing,”</span> in <em><span class="nocase">Proc. Conf. Empirical Methods in Natural Language Processing (EMNLP): System Demonstrations</span></em>, 2018, pp. 66–71.</div>
+</div>
+<div id="ref-kudo2018subword" class="csl-entry" role="listitem">
+<div class="csl-left-margin">[10] </div><div class="csl-right-inline">T. Kudo, <span>“Subword regularization: Improving neural network translation models with multiple subword candidates,”</span> in <em><span>Proc. Annu. Meeting Assoc. Comput. Linguistics (ACL)</span></em>, 2018, pp. 66–75.</div>
+</div>
+<div id="ref-hftokenizers" class="csl-entry" role="listitem">
+<div class="csl-left-margin">[11] </div><div class="csl-right-inline">Hugging Face, <span>“Tokenizers: Fast state-of-the-art tokenizers optimized for research and production.”</span> <a href="https://github.com/huggingface/tokenizers" class="uri">https://github.com/huggingface/tokenizers</a>, 2019.</div>
+</div>
+<div id="ref-uax15" class="csl-entry" role="listitem">
+<div class="csl-left-margin">[12] </div><div class="csl-right-inline">K. Whistler, <span>“Unicode normalization forms,”</span> The Unicode Consortium, Unicode Standard Annex 15, 2025.</div>
+</div>
+<div id="ref-vanantwerpen2024bpe" class="csl-entry" role="listitem">
+<div class="csl-left-margin">[13] </div><div class="csl-right-inline">H. van Antwerpen and A. Neubeck, <span>“So many tokens, so little time: Introducing a faster, more flexible byte-pair tokenizer.”</span> The GitHub Blog, 2024.</div>
+</div>
+<div id="ref-snaebjarnarson2026transducing" class="csl-entry" role="listitem">
+<div class="csl-left-margin">[14] </div><div class="csl-right-inline">V. Snæbjarnarson, S. Kiegeland, T. Liu, R. Boumasmoud, R. Cotterell, and T. Vieira, <span>“Transducing language models.”</span> 2026.</div>
+</div>
+<div id="ref-vieira2025canonical" class="csl-entry" role="listitem">
+<div class="csl-left-margin">[15] </div><div class="csl-right-inline">T. Vieira <em>et al.</em>, <span>“Language models over canonical byte-pair encodings.”</span> 2025.</div>
+</div>
+<div id="ref-zheng2025broken" class="csl-entry" role="listitem">
+<div class="csl-left-margin">[16] </div><div class="csl-right-inline">B. S. Zheng, A. Liu, O. Ahia, J. Hayase, Y. Choi, and N. A. Smith, <span>“Broken tokens? <span>Your</span> language model can secretly handle non-canonical tokenizations.”</span> 2025.</div>
+</div>
+<div id="ref-guidance" class="csl-entry" role="listitem">
+<div class="csl-left-margin">[17] </div><div class="csl-right-inline">Guidance AI, <span>“Guidance: A guidance language for controlling large language models.”</span> <a href="https://github.com/guidance-ai/guidance" class="uri">https://github.com/guidance-ai/guidance</a>, 2023.</div>
+</div>
+<div id="ref-hf2024healing" class="csl-entry" role="listitem">
+<div class="csl-left-margin">[18] </div><div class="csl-right-inline">Hugging Face, <span>“Token healing in <code>generate</code> (transformers pull request 30081).”</span> <a href="https://github.com/huggingface/transformers/pull/30081" class="uri">https://github.com/huggingface/transformers/pull/30081</a>, 2024.</div>
+</div>
+<div id="ref-dagan2024tokenizer" class="csl-entry" role="listitem">
+<div class="csl-left-margin">[19] </div><div class="csl-right-inline">G. Dagan, G. Synnaeve, and B. Rozière, <span>“Getting the most out of your tokenizer for pre-training and domain adaptation,”</span> in <em><span>Proc. Int. Conf. Machine Learning (ICML)</span></em>, 2024.</div>
+</div>
+<div id="ref-athiwaratkun2024alignment" class="csl-entry" role="listitem">
+<div class="csl-left-margin">[20] </div><div class="csl-right-inline">B. Athiwaratkun <em>et al.</em>, <span>“Token alignment via character matching for subword completion,”</span> in <em><span class="nocase">Findings of the Association for Computational Linguistics (ACL)</span></em>, 2024.</div>
+</div>
+<div id="ref-singh2026bld" class="csl-entry" role="listitem">
+<div class="csl-left-margin">[21] </div><div class="csl-right-inline">A. K. Singh, Y.-C. Wu, A. Cioba, A. Bernacchia, and D. Buffelli, <span>“Cross-tokenizer <span>LLM</span> distillation through a byte-level interface.”</span> 2026.</div>
+</div>
+<div id="ref-wang2026bytedistill" class="csl-entry" role="listitem">
+<div class="csl-left-margin">[22] </div><div class="csl-right-inline">H. Wang <em>et al.</em>, <span>“Cross-tokenizer on-policy distillation via byte-prefix marginalization.”</span> 2026.</div>
+</div>
+<div id="ref-chan2026smc" class="csl-entry" role="listitem">
+<div class="csl-left-margin">[23] </div><div class="csl-right-inline">R. S. M. Chan <em>et al.</em>, <span>“Ensembling language models with sequential <span>Monte Carlo</span>.”</span> 2026.</div>
+</div>
+<div id="ref-chijiwa2026lvr" class="csl-entry" role="listitem">
+<div class="csl-left-margin">[24] </div><div class="csl-right-inline">Chijiwa <em>et al.</em>, <span>“Lossless vocabulary reduction for auto-regressive language models,”</span> in <em><span>Proc. Int. Conf. Learning Representations (ICLR)</span></em>, 2026.</div>
+</div>
+<div id="ref-jiang2026incremental" class="csl-entry" role="listitem">
+<div class="csl-left-margin">[25] </div><div class="csl-right-inline">S. Jiang and R. Gong, <span>“Incremental <span>BPE</span> tokenization.”</span> 2026.</div>
+</div>
+<div id="ref-xue2022byt5" class="csl-entry" role="listitem">
+<div class="csl-left-margin">[26] </div><div class="csl-right-inline">L. Xue <em>et al.</em>, <span>“<span>ByT5</span>: Towards a token-free future with pre-trained byte-to-byte models,”</span> <em>Trans. Assoc. Comput. Linguistics</em>, vol. 10, pp. 291–306, 2022.</div>
+</div>
+<div id="ref-yu2023megabyte" class="csl-entry" role="listitem">
+<div class="csl-left-margin">[27] </div><div class="csl-right-inline">L. Yu, D. Simig, C. Flaherty, A. Aghajanyan, L. Zettlemoyer, and M. Lewis, <span>“<span>MEGABYTE</span>: Predicting million-byte sequences with multiscale transformers,”</span> in <em><span class="nocase">Advances in Neural Information Processing Systems (NeurIPS)</span></em>, 2023.</div>
+</div>
+<div id="ref-pagnoni2024blt" class="csl-entry" role="listitem">
+<div class="csl-left-margin">[28] </div><div class="csl-right-inline">A. Pagnoni <em>et al.</em>, <span>“Byte latent transformer: Patches scale better than tokens.”</span> 2024.</div>
+</div>
+<div id="ref-berglund2023bpe" class="csl-entry" role="listitem">
+<div class="csl-left-margin">[29] </div><div class="csl-right-inline">M. Berglund and B. van der Merwe, <span>“Formalizing <span>BPE</span> tokenization,”</span> in <em><span class="nocase">Proc. Int. Workshop Non-Classical Models of Automata and Applications (NCMA)</span></em>, in EPTCS, vol. 388. 2023, pp. 16–27.</div>
+</div>
+<div id="ref-nivre2020ud" class="csl-entry" role="listitem">
+<div class="csl-left-margin">[30] </div><div class="csl-right-inline">J. Nivre <em>et al.</em>, <span>“Universal <span>Dependencies</span> v2: An evergrowing multilingual treebank collection,”</span> in <em><span class="nocase">Proc. Language Resources and Evaluation Conf. (LREC)</span></em>, 2020, pp. 4034–4043.</div>
+</div>
+<div id="ref-thompson1968regex" class="csl-entry" role="listitem">
+<div class="csl-left-margin">[31] </div><div class="csl-right-inline">K. Thompson, <span>“Programming techniques: Regular expression search algorithm,”</span> <em>Commun. ACM</em>, vol. 11, no. 6, pp. 419–422, 1968.</div>
+</div>
+<div id="ref-cox2009regexvm" class="csl-entry" role="listitem">
+<div class="csl-left-margin">[32] </div><div class="csl-right-inline">R. Cox, <span>“Regular expression matching: The virtual machine approach.”</span> <a href="https://swtch.com/~rsc/regexp/regexp2.html" class="uri">https://swtch.com/~rsc/regexp/regexp2.html</a>, 2009.</div>
+</div>
+<div id="ref-qwen2024qwen25" class="csl-entry" role="listitem">
+<div class="csl-left-margin">[33] </div><div class="csl-right-inline">Qwen Team, <span>“<span>Qwen2.5</span> technical report.”</span> 2024.</div>
+</div>
+<div id="ref-biderman2023pythia" class="csl-entry" role="listitem">
+<div class="csl-left-margin">[34] </div><div class="csl-right-inline">S. Biderman, H. Schoelkopf, Q. Anthony, <em>et al.</em>, <span>“Pythia: A suite for analyzing large language models across training and scaling,”</span> in <em><span>Proc. Int. Conf. Machine Learning (ICML)</span></em>, 2023.</div>
+</div>
+<div id="ref-pyo3" class="csl-entry" role="listitem">
+<div class="csl-left-margin">[35] </div><div class="csl-right-inline">PyO3 Project, <span>“<span>PyO3</span>: <span>Rust</span> bindings for <span>Python</span>.”</span> <a href="https://github.com/PyO3/pyo3" class="uri">https://github.com/PyO3/pyo3</a>, 2024.</div>
+</div>
+<div id="ref-wolf2020transformers" class="csl-entry" role="listitem">
+<div class="csl-left-margin">[36] </div><div class="csl-right-inline">T. Wolf <em>et al.</em>, <span>“Transformers: State-of-the-art natural language processing,”</span> in <em><span class="nocase">Proc. Conf. Empirical Methods in Natural Language Processing (EMNLP): System Demonstrations</span></em>, 2020, pp. 38–45.</div>
+</div>
+<div id="ref-haas2017wasm" class="csl-entry" role="listitem">
+<div class="csl-left-margin">[37] </div><div class="csl-right-inline">A. Haas <em>et al.</em>, <span>“Bringing the web up to speed with <span>WebAssembly</span>,”</span> in <em><span class="nocase">Proc. ACM SIGPLAN Conf. Programming Language Design and Implementation (PLDI)</span></em>, 2017, pp. 185–200.</div>
+</div>
+<div id="ref-transformersjs" class="csl-entry" role="listitem">
+<div class="csl-left-margin">[38] </div><div class="csl-right-inline">J. Lochner and Hugging Face, <span>“Transformers.js: State-of-the-art machine learning for the web.”</span> <a href="https://github.com/huggingface/transformers.js" class="uri">https://github.com/huggingface/transformers.js</a>, 2023.</div>
+</div>
+<div id="ref-nethercote2007valgrind" class="csl-entry" role="listitem">
+<div class="csl-left-margin">[39] </div><div class="csl-right-inline">N. Nethercote and J. Seward, <span>“Valgrind: A framework for heavyweight dynamic binary instrumentation,”</span> in <em><span class="nocase">Proc. ACM SIGPLAN Conf. Programming Language Design and Implementation (PLDI)</span></em>, 2007, pp. 89–100.</div>
+</div>
+<div id="ref-touvron2023llama2" class="csl-entry" role="listitem">
+<div class="csl-left-margin">[40] </div><div class="csl-right-inline">H. Touvron, L. Martin, K. Stone, <em>et al.</em>, <span>“<span>Llama</span> 2: Open foundation and fine-tuned chat models.”</span> 2023.</div>
+</div>
+<div id="ref-dubey2024llama3" class="csl-entry" role="listitem">
+<div class="csl-left-margin">[41] </div><div class="csl-right-inline">Llama Team, <span>“The <span>Llama</span> 3 herd of models.”</span> 2024.</div>
+</div>
+<div id="ref-lin2022xglm" class="csl-entry" role="listitem">
+<div class="csl-left-margin">[42] </div><div class="csl-right-inline">X. V. Lin <em>et al.</em>, <span>“Few-shot learning with multilingual generative language models,”</span> in <em><span class="nocase">Proc. Conf. Empirical Methods in Natural Language Processing (EMNLP)</span></em>, 2022, pp. 9019–9052.</div>
+</div>
+<div id="ref-bigscience2022bloom" class="csl-entry" role="listitem">
+<div class="csl-left-margin">[43] </div><div class="csl-right-inline">BigScience Workshop, <span>“<span>BLOOM</span>: A 176<span>B</span>-parameter open-access multilingual language model.”</span> 2022.</div>
+</div>
+<div id="ref-benallal2025smollm2" class="csl-entry" role="listitem">
+<div class="csl-left-margin">[44] </div><div class="csl-right-inline">L. B. Allal <em>et al.</em>, <span>“<span>SmolLM2</span>: When smol goes big – data-centric training of a small language model.”</span> 2025.</div>
+</div>
+<div id="ref-gemma2024gemma2" class="csl-entry" role="listitem">
+<div class="csl-left-margin">[45] </div><div class="csl-right-inline">Gemma Team, <span>“Gemma 2: Improving open language models at a practical size.”</span> 2024.</div>
+</div>
+<div id="ref-almazrouei2023falcon" class="csl-entry" role="listitem">
+<div class="csl-left-margin">[46] </div><div class="csl-right-inline">E. Almazrouei, H. Alobeidli, A. Alshamsi, <em>et al.</em>, <span>“The <span>Falcon</span> series of open language models.”</span> 2023.</div>
+</div>
+</div>
+</section>
+
+
+      <section id="cite" class="cite">
+        <h2>Cite</h2>
+        <pre><code>@misc{bytewise2026,
+  title  = {Exact Byte-Level Probabilities from Any Tokenized Language Model:
+            Covers for {BPE} and {Unigram}, Streaming Pretokenization,
+            and the Normalization Boundary},
+  author = {{The bytewise authors}},
+  year   = {2026},
+  url    = {https://github.com/AdarshJ173/bytewise}
+}</code></pre>
+        <p class="muted">All references as BibTeX: <a href="bytewise-refs.bib">bytewise-refs.bib</a>.</p>
+      </section>
+    </article>
+  </div>
+</main>
+
+<footer class="footer">
+  <p>bytewise is open source. <a href="https://github.com/AdarshJ173/bytewise">Source</a> ·
+  <a href="https://github.com/AdarshJ173/bytewise/blob/main/CONTRIBUTING.md">Contributing</a> ·
+  <a href="https://huggingface.co/spaces/AAJ007/bytewise">Hugging Face Space</a></p>
+</footer>
+</body>
+</html>

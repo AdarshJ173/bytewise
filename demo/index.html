@@ -1,0 +1,203 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>bytewise: exact byte-level predictions in your browser</title>
+<style>
+  :root { --fg:#1d1f24; --muted:#636a76; --line:#e3e6eb; --bg:#fafbfc; --naive:#c2410c; --exact:#1d4ed8; }
+  @media (prefers-color-scheme: dark) { :root { --fg:#e8eaee; --muted:#9aa2ad; --line:#2c313a; --bg:#14171c; --naive:#fb923c; --exact:#60a5fa; } }
+  * { box-sizing: border-box; }
+  body { margin:0; font:16px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; color:var(--fg); background:var(--bg); }
+  main { max-width: 920px; margin: 0 auto; padding: 32px 20px 64px; }
+  h1 { font-size: 28px; margin: 0 0 4px; letter-spacing: -0.01em; }
+  .sub { color: var(--muted); margin: 0 0 24px; }
+  p { max-width: 70ch; }
+  code { font: 14px ui-monospace, SFMono-Regular, Menlo, monospace; }
+  .row { display:flex; gap:12px; flex-wrap:wrap; align-items:center; margin: 16px 0; }
+  input[type=text] { flex:1 1 360px; font: 18px ui-monospace, SFMono-Regular, Menlo, monospace; padding:10px 12px; border:1px solid var(--line); border-radius:8px; background:transparent; color:var(--fg); }
+  button { font: inherit; padding:10px 16px; border-radius:8px; border:1px solid var(--line); background:var(--fg); color:var(--bg); cursor:pointer; }
+  button.secondary { background:transparent; color:var(--fg); }
+  button:disabled { opacity:.5; cursor:default; }
+  .examples button { padding:4px 10px; font-size:14px; background:transparent; color:var(--fg); }
+  .cols { display:grid; grid-template-columns: 1fr 1fr; gap: 24px; margin-top: 8px; }
+  @media (max-width: 640px) { .cols { grid-template-columns: 1fr; } }
+  .panel h2 { font-size: 15px; margin: 0 0 8px; font-weight: 600; }
+  .panel h2 small { font-weight: 400; color: var(--muted); }
+  .bar { display:grid; grid-template-columns: 56px 1fr 56px; gap:8px; align-items:center; font-size:14px; margin: 3px 0; }
+  .bar .k { font: 14px ui-monospace, SFMono-Regular, Menlo, monospace; text-align:right; }
+  .bar .v { color: var(--muted); font-variant-numeric: tabular-nums; }
+  .bar .track { height: 14px; border-radius: 3px; background: color-mix(in srgb, var(--line) 60%, transparent); overflow:hidden; }
+  .naive .fill { background: var(--naive); height:100%; }
+  .exact .fill { background: var(--exact); height:100%; }
+  .note { color: var(--muted); font-size: 14px; }
+  .out { font: 16px ui-monospace, SFMono-Regular, Menlo, monospace; white-space: pre-wrap; border:1px solid var(--line); border-radius:8px; padding:10px 12px; min-height: 48px; }
+  .out b { font-weight: 400; color: var(--muted); }
+  #status { font-size: 14px; color: var(--muted); }
+  hr { border: none; border-top: 1px solid var(--line); margin: 32px 0; }
+</style>
+</head>
+<body>
+<main>
+  <h1>bytewise</h1>
+  <p class="sub">Exact byte-level predictions from a tokenized language model, computed in your browser.</p>
+  <p>A language model reads tokens. When a prompt stops in the middle of a word, the prompt's tokens
+    say the word ended there, and the model answers a question you did not ask. <b>bytewise</b>
+    sums over every token sequence whose text continues the prompt, so it gives the model's actual
+    probability of each next byte. Here the tokenizer logic runs as WebAssembly compiled from the
+    <a href="https://github.com/AdarshJ173/bytewise">Rust library</a> and GPT-2 runs with
+    <a href="https://huggingface.co/docs/transformers.js">transformers.js</a>. Nothing leaves your machine.</p>
+
+  <div class="row">
+    <input type="text" id="prompt" value="The capital of Fra" spellcheck="false" aria-label="Prompt">
+    <button id="go" disabled>Next byte</button>
+    <button id="gen" class="secondary" disabled>Complete</button>
+  </div>
+  <div class="row examples" id="examples">
+    <span class="note">Try:</span>
+  </div>
+  <div id="status">Loading…</div>
+
+  <div class="cols">
+    <section class="panel naive">
+      <h2>Naive <small>prompt with the prompt's tokens</small></h2>
+      <div id="naive"></div>
+    </section>
+    <section class="panel exact">
+      <h2>Exact <small>bytewise</small></h2>
+      <div id="exact"></div>
+    </section>
+  </div>
+  <p class="note" id="detail"></p>
+
+  <div class="cols" style="margin-top:24px">
+    <section class="panel"><h2>Naive sampling <small>tokens after the prompt's tokens</small></h2><div class="out" id="gnaive"></div></section>
+    <section class="panel"><h2>Exact sampling <small>byte by byte</small></h2><div class="out" id="gexact"></div></section>
+  </div>
+
+  <hr>
+  <p class="note">GPT-2 (124M, int8 weights, about 280 MB, downloaded once and cached by the browser).
+    The exact distribution needs one model call per branch of the cover, usually 1 to 5. The end of
+    text is left out of the next-byte distribution. Source, tests and report:
+    <a href="https://github.com/AdarshJ173/bytewise">github.com/AdarshJ173/bytewise</a>.</p>
+</main>
+
+<script type="module">
+import { Bytewise, ByteLM, sample } from "./bytewise.js";
+
+const q = new URLSearchParams(location.search);
+// Overridable for offline testing: ?tjs=<module url>&models=<local model dir>&ort=<ort wasm dir>.
+const TJS = q.get("tjs") || "https://cdn.jsdelivr.net/npm/@huggingface/transformers@3.8.1";
+const MODEL = "Xenova/gpt2", TOKENIZER = "https://huggingface.co/openai-community/gpt2/resolve/main/tokenizer.json";
+const BOS = 50256, V = 50257;
+const WASM_CDN = "https://cdn.jsdelivr.net/gh/AdarshJ173/bytewise@main/web/bytewise.wasm";
+const $ = (id) => document.getElementById(id);
+const status = (s) => ($("status").textContent = s);
+const examples = ["The capital of Fra", "I like to eat app", "def fibonac", "She was born in Lond", "Thank you very mu"];
+for (const e of examples) {
+  const b = document.createElement("button");
+  b.textContent = e;
+  b.onclick = () => { $("prompt").value = e; next(); };
+  $("examples").append(b);
+}
+
+const show = (b) => (b === 32 ? "␣" : b === 10 ? "\\n" : b > 32 && b < 127 ? String.fromCharCode(b) : "0x" + b.toString(16).toUpperCase().padStart(2, "0"));
+function bars(el, p, k = 10) {
+  const top = Array.from(p.keys()).sort((a, b) => p[b] - p[a]).slice(0, k);
+  el.innerHTML = top.map((b) => `<div class="bar"><span class="k">${show(b)}</span><span class="track"><span class="fill" style="display:block;width:${(100 * p[b]).toFixed(1)}%"></span></span><span class="v">${(100 * p[b]).toFixed(1)}%</span></div>`).join("");
+}
+const esc = (s) => s.replace(/[&<>]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" })[c]);
+
+let lm, busy = false;
+async function init() {
+  const tjs = await import(TJS);
+  if (q.get("models")) { tjs.env.allowLocalModels = true; tjs.env.allowRemoteModels = false; tjs.env.localModelPath = q.get("models"); }
+  if (q.get("ort")) tjs.env.backends.onnx.wasm.wasmPaths = q.get("ort");
+  status("Loading the tokenizer and the WebAssembly core…");
+  // The module sits next to this page, or comes from the repository (the
+  // Hugging Face Space serves only the page).
+  const wasmBytes = async () => {
+    for (const url of [q.get("wasm") || "./bytewise.wasm", WASM_CDN]) {
+      const r = await fetch(url).catch(() => null);
+      if (r && r.ok) return r.arrayBuffer();
+    }
+    throw new Error("cannot load bytewise.wasm");
+  };
+  const [wasm, tokjson] = await Promise.all([
+    wasmBytes(),
+    fetch(q.get("tokenizer") || TOKENIZER).then((r) => r.text()),
+  ]);
+  const bw = await Bytewise.load(wasm, tokjson);
+  status("Downloading GPT-2 (about 280 MB the first time)…");
+  const model = await tjs.AutoModelForCausalLM.from_pretrained(MODEL, {
+    dtype: "int8",
+    progress_callback: (e) => { if (e.status === "progress" && e.total) status(`Downloading GPT-2: ${(100 * e.loaded / e.total).toFixed(0)}%`); },
+  });
+  const forward = async (ids) => {
+    const n = ids.length;
+    const input_ids = new tjs.Tensor("int64", BigInt64Array.from(ids.map(BigInt)), [1, n]);
+    const attention_mask = new tjs.Tensor("int64", new BigInt64Array(n).fill(1n), [1, n]);
+    return (await model({ input_ids, attention_mask })).logits.data;
+  };
+  lm = new ByteLM(bw, forward, BOS, V);
+  $("go").disabled = $("gen").disabled = false;
+  status("Ready.");
+  next();
+}
+
+async function next() {
+  if (!lm || busy) return;
+  busy = true;
+  try {
+    const prompt = $("prompt").value;
+    status("Computing…");
+    const t0 = performance.now();
+    const naive = await lm.naiveNextByte(prompt);
+    const calls0 = lm.calls;
+    const { probs, branches } = await lm.nextByte(prompt);
+    bars($("naive"), naive);
+    bars($("exact"), probs);
+    const toks = lm.bw.encode(prompt).slice(-4).map((t) => JSON.stringify(new TextDecoder().decode(lm.bw.surfaces[t])));
+    $("detail").textContent = `Prompt tokens (last 4): ${toks.join(" · ")}. The cover has ${branches} branch${branches === 1 ? "" : "es"} (${lm.calls - calls0} new model calls). ${(performance.now() - t0).toFixed(0)} ms.`;
+    status("Ready.");
+  } catch (e) {
+    status("Error: " + e.message);
+  } finally {
+    busy = false;
+  }
+}
+
+async function complete() {
+  if (!lm || busy) return;
+  busy = true;
+  try {
+    const prompt = $("prompt").value, n = 24, temp = 0.7, td = new TextDecoder();
+    status("Sampling…");
+    let ids = lm.bw.encode(prompt), out = [];
+    $("gnaive").innerHTML = `<b>${esc(prompt)}</b>`;
+    while (out.length < n) {
+      const { next } = await lm.score(ids);
+      const t = sample(Float64Array.from(next.subarray(0, V), Math.exp), temp, Math.random);
+      ids = [...ids, t];
+      out.push(...lm.bw.surfaces[t]);
+      $("gnaive").innerHTML = `<b>${esc(prompt)}</b>${esc(td.decode(new Uint8Array(out)))}`;
+    }
+    $("gexact").innerHTML = `<b>${esc(prompt)}</b>`;
+    await lm.generate(prompt, n, temp, Math.random, (bytes) => {
+      $("gexact").innerHTML = `<b>${esc(prompt)}</b>${esc(td.decode(bytes))}`;
+    });
+    status("Ready.");
+  } catch (e) {
+    status("Error: " + e.message);
+  } finally {
+    busy = false;
+  }
+}
+
+$("go").onclick = next;
+$("gen").onclick = complete;
+$("prompt").addEventListener("keydown", (e) => { if (e.key === "Enter") next(); });
+init().catch((e) => status("Error: " + e.message));
+</script>
+</body>
+</html>
