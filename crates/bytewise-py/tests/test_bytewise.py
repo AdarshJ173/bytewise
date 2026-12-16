@@ -157,3 +157,30 @@ def test_bayes_mixture_is_a_mixture_of_whole_texts():
     num = np.logaddexp(math.log(0.3) + a.prefix_logprob(p + b"o"), math.log(0.7) + b.prefix_logprob(p + b"o"))
     den = np.logaddexp(math.log(0.3) + a.prefix_logprob(p), math.log(0.7) + b.prefix_logprob(p))
     assert math.isclose(got, num - den, abs_tol=1e-4)
+
+
+def test_prompt_logprob_nfc_boundary():
+    torch = pytest.importorskip("torch")
+    transformers = pytest.importorskip("transformers")
+    from bytewise.torch import ByteLM, logsumexp
+
+    tok = load("qwen25")
+    torch.manual_seed(0)
+    cfg = transformers.GPT2Config(n_layer=1, n_head=2, n_embd=16, vocab_size=tok.vocab_size)
+    lm = ByteLM(transformers.GPT2LMHeadModel(cfg).eval(), tok, prompt=[151643])
+    # Nothing composes with a space: same as the plain prefix probability.
+    lp, exact = lm.prompt_logprob("The cafe ")
+    assert exact and lp == pytest.approx(lm.prefix_logprob("The cafe "), abs=1e-9)
+    # "e" can become é, ẹ, ...: the trie walk equals the sum over alternatives.
+    alts, exact = tok.prompt_prefixes("The cafe")
+    assert exact and "The café" in alts and len(alts) > 10
+    lp, _ = lm.prompt_logprob("The cafe")
+    want = logsumexp([lm.prefix_logprob(a) for a in alts])
+    assert lp == pytest.approx(want, abs=1e-6)
+    assert lp > lm.prefix_logprob("The cafe")
+    # A Hangul leading jamo allows all 588 syllables it starts.
+    alts, exact = tok.prompt_prefixes("한ᄀ")
+    assert exact and len(alts) == 1 + 21 + 21 * 27
+    lp, _ = lm.prompt_logprob("한ᄀ")
+    want = logsumexp([lm.prefix_logprob(a) for a in alts])
+    assert lp == pytest.approx(want, abs=1e-6)

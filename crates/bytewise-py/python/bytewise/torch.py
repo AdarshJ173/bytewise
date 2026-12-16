@@ -12,6 +12,7 @@ from __future__ import annotations
 import copy
 import inspect
 import math
+import os
 from typing import Dict, List, Optional, Sequence, Tuple, Union
 
 import numpy as np
@@ -212,6 +213,42 @@ class ByteLM:
         first; ``bytes`` are taken as already normalized."""
         empty, branches = self.cov.cover(self._norm(prefix))
         return self.cover_logprob(branches, empty)
+
+    def prefix_set_logprob(self, prefixes: Sequence[bytes]) -> float:
+        """``log P(text starts with one of prefixes)`` for a prefix-free set of
+        normalized byte strings. Walks the set's trie: one next-byte
+        distribution per branching node instead of one cover per prefix."""
+        prefixes = list(prefixes)
+        if not prefixes:
+            return -math.inf
+        if len(prefixes) == 1:
+            return self.prefix_logprob(prefixes[0])
+        common = os.path.commonprefix(prefixes)
+        if any(len(p) == len(common) for p in prefixes):
+            raise ValueError("prefixes are not prefix-free")
+        groups: Dict[int, List[bytes]] = {}
+        for p in prefixes:
+            groups.setdefault(p[len(common)], []).append(p)
+        nb = self.next_byte_logprobs(common)
+        base = self.prefix_logprob(common)
+        terms = []
+        for b, ps in groups.items():
+            if len(ps) == 1 and len(ps[0]) == len(common) + 1:
+                terms.append(base + float(nb[b]))
+            else:
+                terms.append(self.prefix_set_logprob(ps))
+        return logsumexp(terms)
+
+    def prompt_logprob(self, prompt: str) -> Tuple[float, bool]:
+        """``log P(the raw text starts with prompt)`` and whether it is exact.
+
+        Differs from ``prefix_logprob(prompt)`` only when the tokenizer's
+        normalizer lets later text change the prompt's normalization: under
+        NFC a prompt ending in ``e`` also allows ``é``, ``ẹ``, ... and a
+        Hangul leading jamo allows every syllable it starts. When not exact,
+        the value is a lower bound."""
+        alts, exact = self.tok.prompt_prefixes(prompt)
+        return self.prefix_set_logprob([a.encode("utf-8") for a in alts]), exact
 
     def end_logprob(self, text: Text) -> float:
         """``log P(text is exactly this)``; needs ``eos``."""
