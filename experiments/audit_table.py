@@ -26,23 +26,28 @@ def main() -> None:
         "*Unproducible*: bytes of valid UTF-8 that no token sequence produces; HuggingFace "
         "`tokenizers` drops them when encoding, and the model gives such text probability 0. "
         "*Rewritten* / *lossy*: how many of the 24 probe strings (`bytewise::audit::PROBES`) "
-        " the normalizer changes, and how many do not survive encode then decode.\n"
+        " the normalizer changes, and how many do not survive encode then decode. *Unknown "
+        "letters/digits*: Unicode letters and digits up to U+3FFFF that only encode to the "
+        "unknown token, so any text holding one has probability 0.\n"
     )
-    print("| tokenizer | unproducible bytes | normalizer | boundary | rewritten | lossy | textual added tokens |")
-    print("|---|---|---|---|---|---|---|")
+    print(
+        "| tokenizer | unproducible bytes | unknown letters/digits | normalizer | boundary | rewritten | lossy "
+        "| textual added tokens |"
+    )
+    print("|---|---|---|---|---|---|---|---|")
     notes = []
     for p in paths:
         name = Path(p).stem
         try:
             a = Tokenizer.from_file(p).audit()
         except ValueError as e:
-            print(f"| {name} | – | load error: {e} | | | | |")
+            print(f"| {name} | – | – | load error: {e} | | | | |")
             continue
         un = a["unproducible_utf8"]
         un_s = f"{len(un)}: " + " ".join(f"{b:02X}" for b in un) if un else "0"
         added = a["textual_added"]
         print(
-            f"| {name} | {un_s} | {a['normalizer'] or 'none'} | {BOUNDARY[a['boundary']]} | "
+            f"| {name} | {un_s} | {a['unknown_alnum']:,} | {a['normalizer'] or 'none'} | {BOUNDARY[a['boundary']]} | "
             f"{len(a['normalized'])} | {len(a['lossy'])} | {len(added)} |"
         )
         for want, got in a["lossy"]:

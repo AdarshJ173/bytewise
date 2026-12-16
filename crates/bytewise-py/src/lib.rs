@@ -66,7 +66,9 @@ impl Tokenizer {
     /// `unproducible_utf8`, `unproducible_invalid` (lists of bytes),
     /// `normalizer`, `boundary` ("stable", "mostly_stable", "nfc",
     /// "unstable"), `normalized` and `lossy` (lists of string pairs) and
-    /// `textual_added` (list of strings). `str(audit)` in Rust is the CLI text.
+    /// `textual_added` (list of strings), `unknown_alnum` (count of letters
+    /// and digits that only encode to the unknown token) and
+    /// `unknown_examples` (string). `str(audit)` in Rust is the CLI text.
     fn audit<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
         use ::bytewise::audit::Boundary;
         let a = self.inner.audit();
@@ -85,6 +87,11 @@ impl Tokenizer {
         d.set_item("normalized", a.normalized)?;
         d.set_item("lossy", a.lossy)?;
         d.set_item("textual_added", a.textual_added)?;
+        d.set_item("unknown_alnum", a.unknown_alnum)?;
+        d.set_item(
+            "unknown_examples",
+            a.unknown_examples.iter().collect::<String>(),
+        )?;
         Ok(d)
     }
 

@@ -14,6 +14,7 @@
 
 use crate::normalizer::{Normalizer, Stability};
 use crate::tokenizer::{NormSegment, Tokenizer};
+use rustc_hash::FxHashMap;
 use std::fmt;
 
 /// Strings that exercise normalizers and vocabularies: compatibility
@@ -68,6 +69,12 @@ pub struct Audit {
     /// (`<unused0>`, `[multimodal]`). Raw text is split on them before
     /// normalization, and covers do not propose them.
     pub textual_added: Vec<String>,
+    /// Letters and digits (Unicode Alphabetic or Numeric, up to U+3FFFF)
+    /// whose normalized form holds a character that only encodes to the
+    /// unknown token: every text containing one has probability 0.
+    pub unknown_alnum: usize,
+    /// The first few of [`Audit::unknown_alnum`], in code point order.
+    pub unknown_examples: Vec<char>,
 }
 
 /// How a tokenizer's normalizer behaves at a prompt boundary.
@@ -123,6 +130,63 @@ fn boundary_of(n: &Normalizer) -> Boundary {
 }
 
 impl Tokenizer {
+    /// Whether `c` encodes, alone, to tokens that spell it, or occurs inside
+    /// a token (a Unigram piece such as `▁X` can hold a character that is
+    /// not a piece by itself). Otherwise it only encodes to the unknown
+    /// token.
+    fn encodes_char(
+        &self,
+        c: char,
+        inside: &rustc_hash::FxHashSet<char>,
+        memo: &mut FxHashMap<char, bool>,
+    ) -> bool {
+        *memo.entry(c).or_insert_with(|| {
+            if inside.contains(&c) {
+                return true;
+            }
+            let mut buf = [0u8; 4];
+            let b = c.encode_utf8(&mut buf).as_bytes();
+            let ids = self.model().encode_piece(b);
+            let v = self.vocab();
+            ids.iter().map(|&t| v.surface(t).len()).sum::<usize>() == b.len()
+        })
+    }
+
+    fn unknown_alnum(&self) -> (usize, Vec<char>) {
+        let v = self.vocab();
+        let inside: rustc_hash::FxHashSet<char> = (0..v.len() as u32)
+            .filter_map(|t| std::str::from_utf8(v.surface(t)).ok())
+            .flat_map(|s| s.chars())
+            .collect();
+        let mut memo = FxHashMap::default();
+        let mut n = 0;
+        let mut examples = Vec::new();
+        for c in (0..0x40000u32).filter_map(char::from_u32) {
+            if !c.is_alphanumeric() {
+                continue;
+            }
+            let mut buf = [0u8; 4];
+            let s: &str = c.encode_utf8(&mut buf);
+            let norm = match self.normalizer() {
+                Some(nz) => nz.apply(s),
+                None => s.to_string(),
+            };
+            // Whitespace is the pretokenizer's business (Metaspace turns it
+            // into ▁), not a vocabulary character.
+            if !norm
+                .chars()
+                .filter(|d| !d.is_whitespace())
+                .all(|d| self.encodes_char(d, &inside, &mut memo))
+            {
+                n += 1;
+                if examples.len() < 8 {
+                    examples.push(c);
+                }
+            }
+        }
+        (n, examples)
+    }
+
     /// A load-time report: see [`Audit`].
     pub fn audit(&self) -> Audit {
         let model = self.model();
@@ -171,6 +235,7 @@ impl Tokenizer {
                 lossy.push((want, String::from_utf8_lossy(&dec).into_owned()));
             }
         }
+        let (unknown_alnum, unknown_examples) = self.unknown_alnum();
         let textual_added = self
             .added_tokens()
             .filter(|t| !t.special && looks_like_text(&t.content))
@@ -184,6 +249,8 @@ impl Tokenizer {
             normalized,
             lossy,
             textual_added,
+            unknown_alnum,
+            unknown_examples,
         }
     }
 }
@@ -211,6 +278,14 @@ impl fmt::Display for Audit {
                 "bytes:       {} UTF-8 bytes cannot be produced (probability 0; HF drops them): {}",
                 self.unproducible_utf8.len(),
                 hex(&self.unproducible_utf8)
+            )?;
+        }
+        if self.unknown_alnum > 0 {
+            writeln!(
+                f,
+                "characters:  {} letters/digits only encode to the unknown token (probability 0), e.g. {}",
+                self.unknown_alnum,
+                self.unknown_examples.iter().collect::<String>()
             )?;
         }
         if !self.unproducible_invalid.is_empty() {

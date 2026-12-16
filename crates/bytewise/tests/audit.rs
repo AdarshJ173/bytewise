@@ -64,3 +64,18 @@ fn normalizer_classes() {
         assert!(a.normalized.iter().any(|(i, _)| i.contains('ﬁ')));
     }
 }
+
+#[test]
+fn unknown_letters() {
+    // Agrees with HF `tokenizers`: the same characters encode to <unk>.
+    if let Some(t) = common::load("xglm") {
+        let a = t.audit();
+        assert_eq!(a.unknown_alnum, 139_710);
+        assert_eq!(a.unknown_examples[0], 'Ċ');
+    }
+    for name in ["gpt2", "llama2", "gemma2", "phi3", "qwen25"] {
+        if let Some(t) = common::load(name) {
+            assert_eq!(t.audit().unknown_alnum, 0, "{name}");
+        }
+    }
+}

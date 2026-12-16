@@ -193,3 +193,4 @@ def test_audit():
     q = load("qwen25").audit()
     assert q["boundary"] == "nfc" and q["normalizer"] == "NFC"
     assert any("café" in i for i, _ in q["normalized"])
+    assert q["unknown_alnum"] == 0 and q["unknown_examples"] == ""
