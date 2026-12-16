@@ -349,7 +349,12 @@ Bindings:
   conditional log-probabilities, next-byte distributions, byte-level
   generation, healing, `prompt_logprob`) and `bytewise.ensemble.ByteMixture`;
 - a C ABI (`include/bytewise.h`);
-- a `bytewise` CLI (`info`, `encode`, `cover --next-bytes`).
+- a `bytewise` CLI (`info`, `encode`, `cover --next-bytes`, `audit`);
+- a WebAssembly module (`crates/bytewise-wasm`, 970 KB, no imports) with a
+  JavaScript `ByteLM` (`web/bytewise.js`) over any function that returns
+  logits. The demo page runs it with GPT-2 in transformers.js, so exact
+  next-byte predictions need no server
+  ([huggingface.co/spaces/AAJ007/bytewise](https://huggingface.co/spaces/AAJ007/bytewise)).
 
 ## 7. Limitations
 
