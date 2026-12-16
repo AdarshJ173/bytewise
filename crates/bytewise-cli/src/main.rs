@@ -60,6 +60,14 @@ enum Cmd {
         /// Print at most this many sequences in text mode.
         #[arg(long, default_value_t = 50)]
         limit: usize,
+        /// Print the joint next-byte cover instead: the sequences that reach
+        /// at least one byte past the prefix (one LM call per branch gives
+        /// the whole next-byte distribution).
+        #[arg(long)]
+        next_bytes: bool,
+        /// Compute the cover this many times and report the mean time.
+        #[arg(long, default_value_t = 1)]
+        repeat: usize,
     },
 }
 
@@ -181,6 +189,8 @@ fn run(cli: Cli) -> Result<(), String> {
             hex,
             json,
             limit,
+            next_bytes,
+            repeat,
         } => {
             let tok = load(&tokenizer)?;
             let cov = Coverer::new(&tok).map_err(|e| e.to_string())?;
@@ -189,9 +199,19 @@ fn run(cli: Cli) -> Result<(), String> {
             } else {
                 tok.normalize(&prefix).into_bytes()
             };
+            let compute = || {
+                if next_bytes {
+                    cov.cover_next_bytes(&bytes)
+                } else {
+                    cov.cover_normalized(&bytes)
+                }
+            };
             let t0 = Instant::now();
-            let cover = cov.cover_normalized(&bytes).map_err(|e| e.to_string())?;
-            let dt = t0.elapsed();
+            let mut cover = compute().map_err(|e| e.to_string())?;
+            for _ in 1..repeat {
+                cover = compute().map_err(|e| e.to_string())?;
+            }
+            let dt = t0.elapsed() / repeat.max(1) as u32;
             print_cover(&tok, &cover, json, limit);
             if !json {
                 eprintln!("computed in {:.2} ms", dt.as_secs_f64() * 1e3);
