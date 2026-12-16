@@ -160,6 +160,12 @@ impl Tokenizer {
     pub fn from_json(v: &serde_json::Value) -> Result<Self, LoadError> {
         let normalizer = Normalizer::from_json(&v["normalizer"])?;
         let pretokenizer = PreTokenizer::from_json(&v["pre_tokenizer"])?;
+        // A split on spaces after a normalizer that removes every space never
+        // splits (Gemma 2 and 3).
+        let pretokenizer = match (pretokenizer, &normalizer) {
+            (Some(p), Some(n)) if n.never_outputs(' ') => p.without_literal_split(' '),
+            (p, _) => p,
+        };
         let m = &v["model"];
         let ty = m["type"].as_str().ok_or("model without type")?;
 

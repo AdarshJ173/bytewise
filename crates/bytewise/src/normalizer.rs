@@ -126,6 +126,34 @@ impl Normalizer {
         }
     }
 
+    /// Whether the output never contains `c`, for any input. Conservative:
+    /// `false` when unsure.
+    pub fn never_outputs(&self, c: char) -> bool {
+        match self {
+            Normalizer::Replace { pattern, content } => {
+                pattern.chars().eq(std::iter::once(c)) && !content.contains(c)
+            }
+            Normalizer::Sequence(v) => v
+                .iter()
+                .rposition(|n| n.never_outputs(c))
+                .is_some_and(|i| v[i + 1..].iter().all(|n| !n.may_introduce(c))),
+            _ => false,
+        }
+    }
+
+    /// Whether the output can contain `c` where the input did not.
+    /// Conservative: `true` when unsure.
+    fn may_introduce(&self, c: char) -> bool {
+        match self {
+            Normalizer::Prepend(p) => p.contains(c),
+            Normalizer::Replace { content, .. } => content.contains(c),
+            Normalizer::Strip { .. } | Normalizer::StripAccents => false,
+            Normalizer::Lowercase => c.is_alphabetic(),
+            Normalizer::Sequence(v) => v.iter().any(|n| n.may_introduce(c)),
+            _ => true,
+        }
+    }
+
     /// How text after `s` can change the normalization of `s`: see
     /// [`Stability`].
     pub fn stability(&self, s: &str) -> Stability {
@@ -243,6 +271,21 @@ mod tests {
         ]);
         assert_eq!(n.apply("Hello world"), "▁Hello▁world");
         assert_eq!(n.apply(""), "");
+    }
+
+    #[test]
+    fn never_outputs() {
+        let gemma = Normalizer::Replace {
+            pattern: " ".into(),
+            content: "▁".into(),
+        };
+        assert!(gemma.never_outputs(' '));
+        assert!(!gemma.never_outputs('▁'));
+        let seq = |v| Normalizer::Sequence(v);
+        assert!(seq(vec![gemma.clone(), Normalizer::Nfc]).never_outputs(' ') == false);
+        assert!(seq(vec![Normalizer::Nfkc, gemma.clone()]).never_outputs(' '));
+        assert!(!seq(vec![gemma.clone(), Normalizer::Prepend(" ".into())]).never_outputs(' '));
+        assert!(!Normalizer::Nfc.never_outputs(' '));
     }
 
     #[test]

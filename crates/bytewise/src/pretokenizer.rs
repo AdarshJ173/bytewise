@@ -630,6 +630,25 @@ impl PreTokenizer {
         }
     }
 
+    /// Drops `Split` stages whose pattern is exactly the character `c`. They
+    /// are no-ops when the normalizer never outputs `c`: Gemma replaces every
+    /// space with `▁` and then splits on spaces. Returns `None` when nothing
+    /// is left.
+    pub fn without_literal_split(self, c: char) -> Option<Self> {
+        let lit = regex_syntax::escape(&c.to_string());
+        match self {
+            PreTokenizer::Split { ref regex, .. } if regex.as_str() == lit => None,
+            PreTokenizer::Sequence(v) => {
+                let v: Vec<_> = v
+                    .into_iter()
+                    .filter_map(|p| p.without_literal_split(c))
+                    .collect();
+                (!v.is_empty()).then_some(PreTokenizer::Sequence(v))
+            }
+            p => Some(p),
+        }
+    }
+
     /// Parses the `pre_tokenizer` field of a `tokenizer.json`.
     pub fn from_json(v: &serde_json::Value) -> Result<Option<Self>, String> {
         if v.is_null() {
