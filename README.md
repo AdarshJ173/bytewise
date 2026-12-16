@@ -53,7 +53,7 @@ tokenization of the prompt's end together with the continuation.
 * **A native core.** Rust, with Python (PyO3), C and command-line interfaces,
   so inference engines can embed it.
 * **Verified.** Covers are checked against a brute-force oracle on synthetic
-  tokenizers (no missing and no extra sequences) and for soundness on 20 real
+  tokenizers (no missing and no extra sequences) and for soundness on 24 real
   tokenizers. Next-byte distributions sum to 1 within 2e-8.
 
 Theory: [`docs/research/covering.md`](docs/research/covering.md).
@@ -69,11 +69,13 @@ Related work: [`docs/research/literature.md`](docs/research/literature.md).
 | StarCoder2, DeepSeek Coder | byte-level BPE, digit splits | |
 | SmolLM2 | byte-level BPE, two-stage pretokenizer | |
 | BLOOM, Falcon | byte-level BPE, missing base bytes | unproducible bytes get probability 0 |
+| Mistral-Nemo, DeepSeek-V3 | byte-level BPE (Tekken; digit and CJK splits) | |
 | Llama 2, Phi-3, Mistral 7B | SentencePiece BPE + byte fallback | |
-| XGLM | SentencePiece Unigram, precompiled charsmap | |
+| Gemma 2, Gemma 3 | SentencePiece BPE + byte fallback, no pretokenizer split | 256k–262k vocabularies |
+| XGLM | SentencePiece Unigram, precompiled charsmap | characters without a piece get probability 0 |
 | T5 / ALBERT fixtures | SentencePiece Unigram | |
 
-For all 20, encoding matches HuggingFace `tokenizers` and covers pass a
+For all 24, encoding matches HuggingFace `tokenizers` and covers pass a
 soundness check on every prefix of a multilingual text set (each sequence
 in the cover is canonical, reaches past the prefix, and is minimal).
 
