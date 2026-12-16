@@ -220,6 +220,13 @@ prefix events. `NFC(s)` alone is a subset of it, so its probability is a
 lower bound; the missing mass is that of texts where an accented letter is
 directly followed by a combining mark that does not compose with it.
 
+*Which event.* `E(s)` lets the raw continuation be anything, including
+combining marks; that is the right event when the raw text's form is unknown
+or decomposed. When the raw text is known to be NFC, a continuation never
+starts with a character that composes with the prompt (it would have been
+composed in the raw text too), and the plain prefix event of `NFC(s)` is
+exact. The library offers both: `prefix_logprob` and `prompt_logprob`.
+
 *Computing the sum.* The alternatives are prefix-free byte strings sharing
 the prefix `NFC(head)`. Walking their trie costs one next-byte distribution
 per branching node, about 8 for `e` and 12 for a leading jamo, instead of one

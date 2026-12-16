@@ -246,7 +246,12 @@ class ByteLM:
         normalizer lets later text change the prompt's normalization: under
         NFC a prompt ending in ``e`` also allows ``é``, ``ẹ``, ... and a
         Hangul leading jamo allows every syllable it starts. When not exact,
-        the value is a lower bound."""
+        the value is a lower bound.
+
+        This is the right event when the raw text may be in any Unicode form
+        (decomposed input, mixed sources). If the raw text is known to be
+        NFC already, its continuation cannot recompose the prompt, and
+        ``prefix_logprob(prompt)`` is exact."""
         alts, exact = self.tok.prompt_prefixes(prompt)
         return self.prefix_set_logprob([a.encode("utf-8") for a in alts]), exact
 
