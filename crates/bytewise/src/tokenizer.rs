@@ -7,8 +7,9 @@
 //! `encode(text)` always equal `normalize(text)`.
 
 use crate::added::{AddedVocab, Segment};
+use crate::boundary::{nfc_tail_alternatives, Alternatives};
 use crate::bpe::{Bpe, BpeOptions};
-use crate::normalizer::Normalizer;
+use crate::normalizer::{Normalizer, Stability};
 use crate::pretokenizer::PreTokenizer;
 use crate::unigram::Unigram;
 use crate::vocab::{SurfaceKind, Vocab};
@@ -383,6 +384,41 @@ impl Tokenizer {
             }
         }
         out
+    }
+
+    /// The normalized prefixes a raw prompt allows: the event "the raw text
+    /// starts with `prompt`" is the union of the events "the normalized text
+    /// starts with `a`" over the returned (prefix-free) alternatives. Usually
+    /// that is just `normalize(prompt)`; an NFC normalizer can compose the
+    /// prompt's last character with what follows (see [`crate::boundary`]).
+    pub fn prompt_prefixes(&self, prompt: &str) -> Alternatives {
+        let single = |exact| Alternatives {
+            alternatives: vec![self.normalize(prompt)],
+            exact,
+        };
+        let Some(n) = &self.normalizer else {
+            return single(true);
+        };
+        match n.stability(prompt) {
+            Stability::Stable => single(true),
+            Stability::Unstable => single(false),
+            Stability::Nfc => {
+                // Only the last raw text segment can compose with what follows.
+                let start = match self.added_raw.split(prompt).last() {
+                    Some(Segment::Text(r)) => r.start,
+                    _ => return single(true),
+                };
+                let tail = nfc_tail_alternatives(&prompt[start..]);
+                Alternatives {
+                    alternatives: tail
+                        .alternatives
+                        .iter()
+                        .map(|a| self.normalize(&format!("{}{a}", &prompt[..start])))
+                        .collect(),
+                    exact: tail.exact,
+                }
+            }
+        }
     }
 
     /// Piece boundaries of normalized text.

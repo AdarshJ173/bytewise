@@ -4,6 +4,18 @@ use crate::precompiled::Precompiled;
 use crate::regex::Regex;
 use unicode_normalization::UnicodeNormalization;
 
+/// Whether the normalization of a prompt is a prefix of the normalization
+/// of every text that starts with it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Stability {
+    /// `N(s·x)` starts with `N(s)` for every `x`.
+    Stable,
+    /// Unicode NFC first, then stable steps: see [`crate::boundary`].
+    Nfc,
+    /// Not known to be stable for this prompt.
+    Unstable,
+}
+
 /// A text normalizer.
 #[derive(Clone, Debug)]
 pub enum Normalizer {
@@ -110,6 +122,49 @@ impl Normalizer {
                     t = t.trim_end();
                 }
                 t.to_string()
+            }
+        }
+    }
+
+    /// How text after `s` can change the normalization of `s`: see
+    /// [`Stability`].
+    pub fn stability(&self, s: &str) -> Stability {
+        use unicode_normalization::char::canonical_combining_class;
+        let ends_with_starter = |t: String| {
+            t.chars()
+                .next_back()
+                .map_or(true, |c| canonical_combining_class(c) == 0)
+        };
+        let stable = |b: bool| {
+            if b {
+                Stability::Stable
+            } else {
+                Stability::Unstable
+            }
+        };
+        match self {
+            Normalizer::Sequence(v) => {
+                let mut cur = s.to_string();
+                let mut out = Stability::Stable;
+                for (i, n) in v.iter().enumerate() {
+                    match n.stability(&cur) {
+                        Stability::Stable => {}
+                        Stability::Nfc if i == 0 => out = Stability::Nfc,
+                        _ => return Stability::Unstable,
+                    }
+                    cur = n.apply(&cur);
+                }
+                out
+            }
+            Normalizer::Prepend(_) | Normalizer::StripAccents => Stability::Stable,
+            Normalizer::Replace { pattern, .. } => stable(pattern.chars().count() <= 1),
+            Normalizer::Strip { right, .. } => stable(!*right || !s.ends_with(char::is_whitespace)),
+            Normalizer::Lowercase => stable(!s.contains(['Σ', 'σ', 'ς'])),
+            Normalizer::Nfc => Stability::Nfc,
+            Normalizer::Nfd => stable(ends_with_starter(s.nfd().collect())),
+            Normalizer::Nfkd => stable(ends_with_starter(s.nfkd().collect())),
+            Normalizer::Nfkc | Normalizer::Precompiled(_) | Normalizer::ReplaceRegex { .. } => {
+                Stability::Unstable
             }
         }
     }

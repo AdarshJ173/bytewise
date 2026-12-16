@@ -216,10 +216,12 @@ fn dedup_splits(v: &mut Vec<PrefixSplit>) {
 /// checked on characters from every general category we could name. Used to
 /// accept inverted `Removed` splits, which drop text only between matches.
 fn matches_every_char(re: &Regex) -> bool {
-    let probes = (0u32..0x250)
-        .filter_map(char::from_u32)
-        .chain("ßжЖ中あア한ि्ँ٣²½€—“”«»‐…\u{3000}\u{200B}\u{FEFF}\u{0301}\u{2028}🤗🎉𝔸ﬁＡ１।۔،".chars());
-    probes.into_iter().all(|c| re.match_full(&[c], 0).is_some_and(|e| e > 0))
+    let probes = (0u32..0x250).filter_map(char::from_u32).chain(
+        "ßжЖ中あア한ि्ँ٣²½€—“”«»‐…\u{3000}\u{200B}\u{FEFF}\u{0301}\u{2028}🤗🎉𝔸ﬁＡ１।۔،".chars(),
+    );
+    probes
+        .into_iter()
+        .all(|c| re.match_full(&[c], 0).is_some_and(|e| e > 0))
 }
 
 /// Splits `text` (as chars, with byte offsets) by `re` according to `behavior`.
@@ -675,7 +677,12 @@ impl PreTokenizer {
                         SplitBehavior::Removed if matches_every_char(&regex) => {
                             SplitBehavior::Isolated
                         }
-                        _ => return Err("inverted Split that can drop or merge text is not supported".into()),
+                        _ => {
+                            return Err(
+                                "inverted Split that can drop or merge text is not supported"
+                                    .into(),
+                            )
+                        }
                     };
                 }
                 PreTokenizer::Split { regex, behavior }
