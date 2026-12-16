@@ -1,0 +1,24 @@
+\usepackage[T1]{fontenc}
+\usepackage{newtxtext,newtxmath}
+\usepackage{tikz}
+\usetikzlibrary{positioning,arrows.meta,fit,backgrounds,calc,shapes.misc,shapes.geometric,shapes.multipart}
+\definecolor{ink}{HTML}{191919}
+\definecolor{ink2}{HTML}{666666}
+\definecolor{blue}{HTML}{257DE0}
+\definecolor{orange}{HTML}{F47230}
+\definecolor{aqua}{HTML}{00B894}
+\definecolor{violet}{HTML}{6A4CE2}
+\definecolor{line}{HTML}{9C9C9C}
+\tikzset{
+  >={Stealth[length=5pt,width=4pt]},
+  every node/.style={font=\footnotesize, text=ink},
+  box/.style={draw=#1, fill=#1!7, rounded corners=3pt, line width=0.7pt, align=center, inner sep=4pt, minimum height=7mm},
+  box/.default=blue,
+  proc/.style={draw=#1, fill=#1!8, circle, line width=0.7pt, align=center, inner sep=1pt, minimum size=17mm, font=\scriptsize},
+  proc/.default=blue,
+  store/.style={draw=ink2, fill=ink2!6, line width=0.6pt, align=center, inner sep=3pt, minimum height=6mm, font=\scriptsize, rectangle split, rectangle split horizontal, rectangle split parts=2, rectangle split draw splits=true},
+  ext/.style={draw=ink, fill=white, line width=0.7pt, align=center, inner sep=4pt, minimum height=7mm, font=\scriptsize},
+  flow/.style={->, line width=0.6pt, draw=ink2},
+  lbl/.style={font=\scriptsize\itshape, text=ink2, fill=white, inner sep=1pt},
+  group/.style={draw=#1, dashed, rounded corners=5pt, line width=0.6pt, inner sep=6pt},
+}

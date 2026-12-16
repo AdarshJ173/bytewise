@@ -1,0 +1,45 @@
+\documentclass[tikz,border=3pt]{standalone}
+\input{preamble}
+\begin{document}
+\begin{tikzpicture}[
+  tok/.style={draw=ink2, fill=white, rounded corners=2pt, font=\scriptsize\ttfamily, inner sep=2.5pt, minimum height=5mm},
+  ctx/.style={tok, draw=blue, fill=blue!7},
+  leaf/.style={tok, draw=aqua, fill=aqua!8},
+  more/.style={font=\scriptsize\itshape, text=ink2},
+  edge/.style={line width=0.6pt, draw=line}]
+\node[ctx] (t1) {The};
+\node[ctx, right=1.5mm of t1] (t2) {\textvisiblespace capital};
+\node[ctx, right=1.5mm of t2] (t3) {\textvisiblespace of};
+\node[ctx, right=7mm of t3, yshift=-9mm] (f) {\textvisiblespace F};
+\node[ctx, right=7mm of t3, yshift=-25mm] (fr) {\textvisiblespace Fr};
+\draw[edge] (t1) -- (t2); \draw[edge] (t2) -- (t3);
+% branch 1
+\node[leaf, right=7mm of t3, yshift=7mm] (a1) {\textvisiblespace France};
+\node[leaf, right=1.5mm of a1] (a2) {\textvisiblespace Franc};
+\node[leaf, right=1.5mm of a2] (a3) {\textvisiblespace Frank};
+\node[leaf, right=1.5mm of a3] (a4) {\textvisiblespace Fram};
+\node[more, right=1mm of a4] {\dots\ 31 tokens};
+\draw[edge, ->] (t3.east) to[out=0, in=180] (a1.west);
+% branch 2
+\node[leaf, right=5mm of f] (b1) {raw};
+\node[leaf, right=1.5mm of b1] (b2) {razil};
+\node[leaf, right=1.5mm of b2] (b3) {raction};
+\node[more, right=1mm of b3] {\dots\ 52 tokens};
+\draw[edge] (t3.east) to[out=0, in=180] (f.west);
+\draw[edge, ->] (f) -- (b1);
+% branch 3
+\node[leaf, right=5mm of fr] (c1) {and};
+\node[leaf, right=1.5mm of c1] (c2) {ant};
+\node[leaf, right=1.5mm of c2] (c3) {ancial};
+\node[more, right=1mm of c3] {\dots\ 954 tokens};
+\draw[edge] (t3.east) to[out=0, in=180] (fr.west);
+\draw[edge, ->] (fr) -- (c1);
+% naive
+\node[ctx, below=38mm of t1.west, anchor=west] (n0) {The};
+\node[ctx, right=1.5mm of n0] (n2) {\textvisiblespace capital};
+\node[ctx, right=1.5mm of n2] (n3) {\textvisiblespace of};
+\node[tok, draw=orange, fill=orange!10, right=1.5mm of n3] (n1) {\textvisiblespace Fra};
+\node[font=\scriptsize, text=ink2, right=2mm of n1, align=left] {naive prompt: the model rarely saw \texttt{\textvisiblespace Fra} before \texttt{nce}};
+\node[font=\scriptsize, text=ink2, below=1mm of t2, align=center] {context: canonical encoding\\of a prefix of the prompt};
+\end{tikzpicture}
+\end{document}

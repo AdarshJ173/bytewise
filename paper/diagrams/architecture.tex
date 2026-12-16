@@ -1,0 +1,44 @@
+\documentclass[tikz,border=3pt]{standalone}
+\input{preamble}
+\begin{document}
+\begin{tikzpicture}[node distance=3.5mm and 4mm]
+% inputs
+\node[ext] (tj) {\texttt{tokenizer.json}\\(HuggingFace Hub)};
+\node[ext, right=40mm of tj] (lm) {any causal LM\\(PyTorch, ONNX, \dots)};
+% core
+\node[box=blue, below=9mm of tj, xshift=-10mm, text width=25mm] (load) {\textbf{Loader}\\vocab, merges, scores,\\added tokens};
+\node[box=blue, right=of load, text width=25mm] (norm) {\textbf{Normalizers}\\NFC/NFD/NFKC, charsmap,\\replace, prepend};
+\node[box=blue, right=of norm, text width=27mm] (pre) {\textbf{Streaming pretokenizer}\\3-valued Pike VM,\\split hypotheses};
+\node[box=blue, below=of load, text width=25mm] (models) {\textbf{Segmenters}\\BPE (merge trees),\\Unigram (Viterbi)};
+\node[box=aqua, right=of models, text width=25mm] (cover) {\textbf{Cover engine}\\prefix and joint\\next-byte covers};
+\node[box=blue, right=of cover, text width=27mm] (nb) {\textbf{Normalization}\\\textbf{boundary}\\head/tail split, NFC trie};
+\node[box=blue, below=of models, text width=25mm] (audit) {\textbf{Audit}\\unproducible bytes,\\\texttt{<unk>} characters};
+\node[box=aqua, right=of audit, text width=25mm] (cache) {\textbf{Memo caches}\\signature holds,\\pair validity};
+\node[box=blue, right=of cache, text width=27mm] (lmapi) {\textbf{ByteLM}\\prefix prob., next byte,\\sampling, healing};
+\begin{scope}[on background layer]
+\node[group=blue, fit=(load)(pre)(audit)(lmapi), label={[font=\footnotesize\bfseries, text=blue, anchor=south west]north west:Rust core: \texttt{crates/bytewise}}] (core) {};
+\end{scope}
+% bindings
+\node[box=orange, below=13mm of audit, text width=20mm] (py) {\textbf{Python}\\PyO3, \texttt{torch}\\adapter, ensembles};
+\node[box=orange, right=3mm of py, text width=14mm] (c) {\textbf{C ABI}\\\texttt{bytewise.h}};
+\node[box=orange, right=3mm of c, text width=13mm] (cli) {\textbf{CLI}\\cover, audit};
+\node[box=orange, right=3mm of cli, text width=24mm] (wasm) {\textbf{WebAssembly}\\970\,KB, no imports,\\JS \texttt{ByteLM}};
+\begin{scope}[on background layer]
+\node[group=orange, fit=(py)(wasm), label={[font=\footnotesize\bfseries, text=orange, anchor=south west]north west:Bindings}] (bind) {};
+\end{scope}
+% consumers
+\node[ext, below=8mm of py, xshift=8mm] (exp) {experiments,\\inference engines};
+\node[ext, below=8mm of wasm] (web) {browser demo\\(transformers.js GPT-2)};
+% flows
+\draw[flow] (tj) -- (tj |- core.north);
+\draw[flow] (lm.south) -- (lm |- core.north);
+\draw[flow] (load) -- (norm); \draw[flow] (norm) -- (pre);
+\draw[flow] (load) -- (models); \draw[flow] (models) -- (cover);
+\draw[flow] (pre) -- (nb); \draw[flow] (nb) -- (cover);
+\draw[flow, <->] (cover) -- (cache); \draw[flow] (cover) -- (lmapi.north west);
+\draw[flow] (models) -- (audit);
+\draw[flow] (core.south -| c) -- (bind.north -| c);
+\draw[flow] (py) -- (exp); \draw[flow] (c.south) |- (exp.east);
+\draw[flow] (wasm) -- (web);
+\end{tikzpicture}
+\end{document}

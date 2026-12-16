@@ -1,0 +1,30 @@
+\documentclass[tikz,border=3pt]{standalone}
+\input{preamble}
+\begin{document}
+\begin{tikzpicture}[node distance=8mm and 17mm]
+\node[ext] (user) {User or\\application};
+\node[proc=blue, right=10mm of user] (p1) {1.0\\Normalize\\and cut at\\last stable\\character};
+\node[proc=blue, right=of p1] (p2) {2.0\\Stream\\pretokenize\\(split\\hypotheses)};
+\node[proc=aqua, right=of p2] (p3) {3.0\\Enumerate\\covers\\(branches,\\leaves)};
+\node[proc=orange, below=17mm of p3] (p4) {4.0\\Score each\\branch with\\the LM};
+\node[proc=aqua, below=17mm of p2] (p5) {5.0\\Sum leaves\\by next\\byte};
+\node[proc=blue, below=17mm of p1] (p6) {6.0\\Sample or\\score a\\byte};
+\node[ext, right=10mm of p4] (lm) {Language\\model};
+\node[store, above=9mm of p2] (d1) {D1 \nodepart{two} tokenizer tables: vocab, merges, merge trees};
+\node[store, right=10mm of p3] (d2) {D2 \nodepart{two} memo: holds,\\pair validity};
+\node[store, below=9mm of p4] (d3) {D3 \nodepart{two} KV cache along the text's own encoding};
+\draw[flow] (user) -- node[lbl, above=3pt] {bytes} (p1);
+\draw[flow] (p1) -- node[lbl, above=3pt, align=center] {normalized\\alternatives} (p2);
+\draw[flow] (p2) -- node[lbl, above=3pt, align=center] {closed, open,\\anchor} (p3);
+\draw[flow] (p3) -- node[lbl, right=3pt, align=left] {(context,\\last tokens)} (p4);
+\draw[flow] (p4) -- node[lbl, above=3pt, align=center] {token\\log-probs} (p5);
+\draw[flow] (p5) -- node[lbl, above=3pt, align=center] {256-way\\distribution} (p6);
+\draw[flow] (p6) -- node[lbl, right=3pt, align=left] {next byte\\appended} (p1);
+\draw[flow] (p6.west) -| node[lbl, pos=0.75, left=3pt, align=right] {bytes,\\$P(\mathrm{prefix})$} (user.south);
+\draw[flow, <->] (p4) -- node[lbl, above=3pt] {logits} (lm);
+\draw[flow] (d1) -- (p2);
+\draw[flow] (d1.east) -| (p3.north);
+\draw[flow, <->] (d2) -- (p3);
+\draw[flow, <->] (d3) -- (p4);
+\end{tikzpicture}
+\end{document}
