@@ -32,6 +32,22 @@ pub struct Bpe {
     unk: Option<TokenId>,
     fuse_unk: bool,
     ignore_merges: bool,
+    /// Merge trees for [`Bpe::pair_valid`], built on first use.
+    trees: std::sync::OnceLock<Option<MergeTrees>>,
+}
+
+/// Each token's place in the merge order and the merge that produced it.
+#[derive(Clone, Debug)]
+struct MergeTrees {
+    /// Base symbols get `0..n_base`; a merged token gets `n_base + rank` of
+    /// the last merge that builds it from its string; `u32::MAX` for tokens
+    /// no merge produces. Only meaningful for tokens that encode to
+    /// themselves, the only ones [`Bpe::pair_valid`] is defined for.
+    key: Vec<u32>,
+    /// The (left, right) halves of a merged token; a base symbol is its own
+    /// halves.
+    split: Vec<(TokenId, TokenId)>,
+    n_base: u32,
 }
 
 /// Options for building a [`Bpe`].
@@ -108,7 +124,124 @@ impl Bpe {
             unk,
             fuse_unk: opts.fuse_unk,
             ignore_merges: opts.ignore_merges,
+            trees: std::sync::OnceLock::new(),
         })
+    }
+
+    fn build_trees(&self) -> Option<MergeTrees> {
+        let n = self.vocab.values().max().map_or(0, |&m| m as usize + 1);
+        let mut key = vec![u32::MAX; n];
+        let mut split: Vec<(TokenId, TokenId)> = (0..n as TokenId).map(|t| (t, t)).collect();
+        // Base symbols: one per character of a vocabulary string (byte-level
+        // strings spell bytes with one character each).
+        let mut base: Vec<TokenId> = self
+            .vocab
+            .iter()
+            .filter(|(s, _)| s.chars().count() == 1)
+            .map(|(_, &t)| t)
+            .collect();
+        base.sort_unstable();
+        for (k, &t) in base.iter().enumerate() {
+            key[t as usize] = k as u32;
+        }
+        let n_base = base.len() as u32;
+        // A merged token's halves are those of the last merge that builds it
+        // from its own string. Most tokens are produced by one merge, which
+        // must be that one; tokens produced by several (Llama 3, Qwen) are
+        // merged from their string to find it.
+        let mut producers = vec![0u8; n];
+        let mut only: Vec<(u32, TokenId, TokenId)> = vec![(0, 0, 0); n];
+        for (&(a, b), &(r, ab)) in &self.merges {
+            let c = &mut producers[ab as usize];
+            *c = c.saturating_add(1);
+            only[ab as usize] = (r, a, b);
+        }
+        for t in 0..n {
+            if key[t] == u32::MAX && producers[t] == 1 {
+                let (r, a, b) = only[t];
+                key[t] = n_base + r;
+                split[t] = (a, b);
+            }
+        }
+        let mut buf = [0u8; 4];
+        for (string, &t) in &self.vocab {
+            if key[t as usize] != u32::MAX || producers[t as usize] < 2 {
+                continue;
+            }
+            let Some(mut syms) = string
+                .chars()
+                .map(|c| self.vocab.get(c.encode_utf8(&mut buf) as &str).copied())
+                .collect::<Option<Vec<TokenId>>>()
+            else {
+                continue;
+            };
+            let mut last = None;
+            loop {
+                let mut best: Option<(u32, usize, TokenId)> = None;
+                for i in 0..syms.len().saturating_sub(1) {
+                    if let Some((rank, id)) = self.merge(syms[i], syms[i + 1]) {
+                        if best.map_or(true, |(r, _, _)| rank < r) {
+                            best = Some((rank, i, id));
+                        }
+                    }
+                }
+                let Some((rank, i, id)) = best else { break };
+                last = Some((rank, syms[i], syms[i + 1]));
+                syms[i] = id;
+                syms.remove(i + 1);
+            }
+            if let (Some((rank, a, b)), [only]) = (last, syms.as_slice()) {
+                if *only == t {
+                    key[t as usize] = n_base + rank;
+                    split[t as usize] = (a, b);
+                }
+            }
+        }
+        Some(MergeTrees { key, split, n_base })
+    }
+
+    /// Whether merging `surface(a) · surface(b)` gives `[a, b]`, for tokens
+    /// that each encode to themselves alone, without re-merging bytes: walk
+    /// down the right spine of `a` and the left spine of `b`, and fail if a
+    /// merge across the boundary would come before the merges that built
+    /// the halves (the check of GitHub's `bpe` crate, on merge ranks).
+    /// `None` when the merge trees are unavailable or a token is not in them.
+    pub fn pair_valid(&self, a: TokenId, b: TokenId) -> Option<bool> {
+        let tr = self.trees.get_or_init(|| self.build_trees()).as_ref()?;
+        let key = |t: TokenId| tr.key.get(t as usize).copied().filter(|&k| k != u32::MAX);
+        let (mut a, mut b) = (a, b);
+        key(a)?;
+        key(b)?;
+        let mut limit = u32::MAX;
+        loop {
+            if let Some(&(rank, _)) = self.merges.get(&(a, b)) {
+                if tr.n_base + rank < limit {
+                    return Some(false);
+                }
+            }
+            let (ka, kb) = (key(a)?, key(b)?);
+            if ka > kb {
+                limit = ka;
+                a = tr.split[a as usize].1;
+                if key(a)? == limit {
+                    limit = kb + 1;
+                    b = tr.split[b as usize].0;
+                    if key(b)? + 1 == limit {
+                        return Some(true);
+                    }
+                }
+            } else {
+                limit = kb + 1;
+                b = tr.split[b as usize].0;
+                if key(b)? + 1 == limit {
+                    limit = ka;
+                    a = tr.split[a as usize].1;
+                    if key(a)? == limit {
+                        return Some(true);
+                    }
+                }
+            }
+        }
     }
 
     /// Whether the model uses the byte-level alphabet.
