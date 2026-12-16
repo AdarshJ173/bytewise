@@ -63,7 +63,10 @@ pub struct Audit {
     /// (unknown tokens, dropped bytes, added tokens whose surface differs
     /// from their content): (normalized, decoded).
     pub lossy: Vec<(String, String)>,
-    /// Non-special added tokens whose content contains a letter or digit.
+    /// Non-special added tokens whose content looks like ordinary text: it
+    /// contains a letter or digit and is not bracketed like a placeholder
+    /// (`<unused0>`, `[multimodal]`). Raw text is split on them before
+    /// normalization, and covers do not propose them.
     pub textual_added: Vec<String>,
 }
 
@@ -170,7 +173,7 @@ impl Tokenizer {
         }
         let textual_added = self
             .added_tokens()
-            .filter(|t| !t.special && t.content.chars().any(char::is_alphanumeric))
+            .filter(|t| !t.special && looks_like_text(&t.content))
             .map(|t| t.content.clone())
             .collect();
         Audit {
@@ -183,6 +186,11 @@ impl Tokenizer {
             textual_added,
         }
     }
+}
+
+fn looks_like_text(s: &str) -> bool {
+    let bracketed = |o, c| s.starts_with(o) && s.ends_with(c) && s.len() > 2;
+    s.chars().any(char::is_alphanumeric) && !bracketed('<', '>') && !bracketed('[', ']')
 }
 
 fn hex(bytes: &[u8]) -> String {
